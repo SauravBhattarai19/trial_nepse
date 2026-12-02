@@ -7,6 +7,9 @@ Copies the static app from site/, then writes:
                                 securities count and recompute everything itself
   _site/data/company-wise/*.csv the raw company files, loaded on demand when
                                 a company is picked in the chart
+  _site/data/deep.json          the latest deep research run (multi-timeframe
+                                Elliott Wave + model ensemble), if one has been
+                                committed to data/deep/ (scripts/deep_research.py)
 
 Run after fetch_nepse_index.py (it reads data/nepse-index.csv).
 """
@@ -28,6 +31,7 @@ ROOT = Path(__file__).resolve().parent.parent
 SITE_SRC = ROOT / "site"
 OUT_DIR = ROOT / "_site"
 INDEX_PATH = ROOT / "data" / "nepse-index.csv"
+DEEP_PATH = ROOT / "data" / "deep" / "deep-latest.json"   # from scripts/deep_research.py (run locally)
 
 
 def num(value, digits=2):
@@ -183,6 +187,8 @@ def main():
     data_dir.mkdir(parents=True, exist_ok=True)
     (data_dir / "market.json").write_text(json.dumps(payload, separators=(",", ":")))
     shutil.copytree(COMPANY_DIR, data_dir / "company-wise")
+    if DEEP_PATH.exists():
+        shutil.copyfile(DEEP_PATH, data_dir / "deep.json")
     (OUT_DIR / ".nojekyll").touch()
 
     by_type = {k: sum(1 for s in securities if s[1] == k) for k in TYPES}

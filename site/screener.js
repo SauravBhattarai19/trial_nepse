@@ -4,7 +4,7 @@
  * scripts/build_screener.py after every trading day. All scores, setups and
  * their track records are computed there; this file only draws them.
  *
- * Views live in the URL hash (#v=today|screener|stock|sectors|market|evidence,
+ * Views live in the URL hash (#v=today|deep|screener|stock|sectors|market|evidence,
  * q=<symbol> for the stock view). The "Market breadth" view is the original
  * chart in app.js, started lazily the first time it is opened; it keeps its own
  * hash keys (s, r, ma, ...) and leaves v / q alone.
@@ -13,7 +13,7 @@
   "use strict";
   const $ = (id) => document.getElementById(id);
   const LC = window.LightweightCharts;
-  const VIEWS = ["today", "screener", "stock", "sectors", "market", "evidence"];
+  const VIEWS = ["today", "deep", "screener", "stock", "sectors", "market", "evidence"];
   const MARKET_KEYS = ["mf", "deb", "adl", "s", "adj", "r", "ma", "p", "sec", "sig", "per"];
   const STAGES = { 0: "–", 1: "1 · Basing", 2: "2 · Advancing", 3: "3 · Topping", 4: "4 · Declining" };
   const MAP_SCALE = { ch1: 3, ch5: 6, ch20: 12, ch60: 25 };
@@ -23,8 +23,13 @@
   const detailCache = new Map();
   const state = {
     view: "today", sym: null, mapWin: "ch1", sort: { k: "ai", d: -1 }, filters: new Set(), fq: "", fsec: "",
-    lower: "vol", range: 250, over: { ma: true, st: true, bb: false, ev: true, sr: true },
+    lower: "vol", tf: "D", range: { D: 250, W: 156, M: 9999 }, over: { ma: true, st: true, bb: false, ev: true, sr: true, ew: true },
   };
+  // range buttons and moving averages per chart timeframe
+  const RANGES = { D: [[63, "3M"], [126, "6M"], [250, "1Y"], [500, "2Y"]], W: [[52, "1Y"], [156, "3Y"], [260, "5Y"], [520, "10Y"]], M: [[60, "5Y"], [120, "10Y"], [240, "20Y"], [9999, "All"]] };
+  const TF_MA = { D: [20, 50, 200], W: [10, 30, 40], M: [10, 20, 60] };
+  const TF_WORD = { D: "daily", W: "weekly", M: "monthly" };
+  const TF_UNIT = { D: "day", W: "week", M: "month" };
 
   // ---------------------------------------------------------------- storage
   const store = {
@@ -138,6 +143,59 @@
     const dir = v[v.length - 1] >= v[0] ? "up" : "dn";
     return `<svg class="spark" width="${w}" height="${h}" viewBox="0 0 ${w} ${h}" aria-hidden="true"><polyline points="${pts.join(" ")}"/><circle class="end ${dir}" cx="${last[0]}" cy="${last[1]}" r="3"/></svg>`;
   }
+  // ---------------------------------------------------------------- indicators for weekly / monthly bars
+  function smaArr(a, n) {
+    const out = new Array(a.length).fill(null);
+    let s = 0, k = 0;
+    for (let i = 0; i < a.length; i++) {
+      s += a[i]; k++;
+      if (i >= n) { s -= a[i - n]; k--; }
+      if (k === n) out[i] = s / n;
+    }
+    return out;
+  }
+  function emaArr(a, n) {
+    const out = new Array(a.length).fill(null), al = 2 / (n + 1);
+    let e = null, k = 0;
+    for (let i = 0; i < a.length; i++) {
+      if (!fin(a[i])) continue;
+      k++;
+      e = e == null ? a[i] : e + al * (a[i] - e);
+      if (k >= n) out[i] = e;
+    }
+    return out;
+  }
+  function rsiArr(c, n = 14) {
+    const out = new Array(c.length).fill(null);
+    let g = 0, l = 0;
+    for (let i = 1; i < c.length; i++) {
+      const d = c[i] - c[i - 1], up = Math.max(d, 0), dn = Math.max(-d, 0);
+      if (i <= n) { g += up / n; l += dn / n; } else { g += (up - g) / n; l += (dn - l) / n; }
+      if (i >= n) out[i] = l === 0 ? 100 : 100 - 100 / (1 + g / l);
+    }
+    return out;
+  }
+  // Elliott Wave Oscillator: 5-bar minus 35-bar simple average, as % of price
+  const ewoArr = (c) => { const a = smaArr(c, 5), b = smaArr(c, 35); return c.map((x, i) => (a[i] != null && b[i] != null ? ((a[i] - b[i]) / x) * 100 : null)); };
+  function viewDoc(d, tf) {
+    if (tf === "D" || !d.wk) {
+      if (!d._ewo) d._ewo = ewoArr(d.c);
+      return Object.assign({}, d, { tf: "D", ma: TF_MA.D, ewo: d._ewo, ewc: d.ew && d.ew.D });
+    }
+    const key = "_" + tf;
+    if (d[key]) return d[key];
+    const b = tf === "W" ? d.wk : d.mo, n = b.d.length, nul = new Array(n).fill(null), [a1, a2, a3] = TF_MA[tf];
+    const e12 = emaArr(b.c, 12), e26 = emaArr(b.c, 26);
+    const macd = b.c.map((_, i) => (e12[i] != null && e26[i] != null ? e12[i] - e26[i] : null));
+    d[key] = {
+      s: d.s, tf, ma: TF_MA[tf], d: b.d, o: b.o, h: b.h, l: b.l, c: b.c, v: b.v,
+      m20: smaArr(b.c, a1), m50: smaArr(b.c, a2), m200: smaArr(b.c, a3),
+      st: nul, sd: new Array(n).fill(0), bu: nul, bl: nul, rsi: rsiArr(b.c), macd, sig: emaArr(macd, 9),
+      ai: nul, rel: nul, ev: [], sup: d.sup, res: d.res, ewo: ewoArr(b.c), ewc: d.ew && d.ew[tf],
+    };
+    return d[key];
+  }
+
   const VERDICT = {
     up: ["▲", "Beat the market after"],
     down: ["▼", "Lagged the market after"],
@@ -183,6 +241,7 @@
     if (v === "screener") renderScreener();
     if (v === "sectors") renderSectors();
     if (v === "evidence") renderEvidence();
+    if (v === "deep") openDeep();
     if (v === "stock") openStock(q || state.sym || (S.picks[0] && S.picks[0].s));
     if (changed) window.scrollTo(0, 0);
     hideTip();
@@ -386,12 +445,13 @@
   // ---------------------------------------------------------------- screener
   const COLS = [
     ["s", "Symbol"], ["c", "Price"], ["ch1", "1D"], ["ch5", "1W"], ["ch20", "1M"], ["ch60", "3M"], ["ch250", "1Y"],
-    ["ai", "AI"], ["tr", "Trend"], ["rs", "RS"], ["tt", "Template"], ["stg", "Stage"], ["rsi", "RSI"], ["rv", "Rel vol"], ["ev", "Setups (5d)"], ["sp", "90 days"],
+    ["ai", "AI"], ["tr", "Trend"], ["rs", "RS"], ["tt", "Template"], ["stg", "Stage"], ["ewb", "Waves D·W·M"], ["rsi", "RSI"], ["rv", "Rel vol"], ["ev", "Setups (5d)"], ["sp", "90 days"],
   ];
   const COL_TIP = {
     ai: "AI score 1–99: expected 20-session return vs the average stock, ranked", tr: "Trend rating −100..100 (moving-average + oscillator votes)",
     rs: "IBD-style relative strength 1–99", tt: "Minervini trend-template rules met, of 8", stg: "Weinstein stage on the 30-week average",
     rsi: "RSI 14", rv: "Today's turnover vs its 20-day average", ev: "Setups that fired in the last 5 sessions",
+    ewb: "Automatic Elliott Wave count on daily, weekly and monthly bars (green = textbook bullish, red = bearish). Sorts by the number of bullish timeframes",
   };
   function passes(st) {
     const f = state.filters;
@@ -430,6 +490,7 @@
       `<td>${fin(st.ai) ? `<span class="aic"><span class="aibar"><i style="width:${st.ai}%"></i></span><b>${st.ai}</b></span>` : `<span class="quiet" data-tip="Thinly traded or too new to score">–</span>`}</td>` +
       `<td class="trc">${trendBar(st.tr)}</td>` +
       `<td>${st.rs ?? "–"}</td><td>${st.tt == null ? "–" : st.tt + "/8"}</td><td data-tip="${STAGES[st.stg]}">${st.stg || "–"}</td>` +
+      `<td class="ewcell">${(st.ew || [null, null, null]).map((c, i) => ewChip(c, "DWM"[i])).join("")}</td>` +
       `<td>${st.rsi ?? "–"}</td><td>${fin(st.rv) ? st.rv.toFixed(1) + "×" : "–"}</td>` +
       `<td class="evs">${st.ev.map(([c, a]) => { const e = S.events[c]; return `<span class="evi v-${e.verdict}" data-tip="<b>${esc(e.label)}</b> ${a ? a + " sessions ago" : "today"}<br>${verdictLine(e)}">${VERDICT[e.verdict][0]}</span>`; }).join("")}</td>` +
       `<td class="spc">${spark(st.sp, 84, 24)}</td></tr>`).join("");
@@ -475,6 +536,9 @@
       macd: line(c2, t.accent, 1.5, LC.LineStyle.Solid, pf(2)), sig: line(c2, t.ma[1], 1.5, LC.LineStyle.Solid, pf(2)),
       ai: line(c2, t.accent, 2, LC.LineStyle.Solid, Object.assign({ lastValueVisible: true, crosshairMarkerVisible: true }, pf(0))),
       rel: line(c2, t.ink, 2, LC.LineStyle.Solid, Object.assign({ lastValueVisible: true, crosshairMarkerVisible: true }, pf(1))),
+      ewo: c2.addHistogramSeries(Object.assign({ priceLineVisible: false, lastValueVisible: true }, pf(2))),
+      ewa: line(c1, t.muted, 1.5, LC.LineStyle.Dashed),
+      ewp: line(c1, t.accent, 2),
     };
     const pl = (sr, price, title) => sr.createPriceLine({ price, color: t.muted, lineWidth: 1, lineStyle: LC.LineStyle.Dashed, axisLabelVisible: false, title });
     pl(s.rsi, 70, "70"); pl(s.rsi, 30, "30"); pl(s.ai, 50, "50"); pl(s.rel, 100, "");
@@ -489,7 +553,7 @@
       if (r) c1.timeScale().setVisibleLogicalRange(r);
     });
     ro.observe($("v-stock"));
-    sc = { c1, c2, s, srLines: [], doc: null, ro };
+    sc = { c1, c2, s, srLines: [], ewLines: [], doc: null, detail: null, ro };
     const onMove = (src) => (p) => {
       const i = p && p.logical != null && p.time !== undefined ? Math.round(p.logical) : null;
       stockLegend(i);
@@ -506,7 +570,7 @@
   }
   function lowerAnchor(i) {
     const d = sc.doc, s = sc.s;
-    return { vol: [s.vol, d.v[i]], rsi: [s.rsi, d.rsi[i]], macd: [s.macd, d.macd[i]], ai: [s.ai, d.ai[i]], rel: [s.rel, d.rel[i]] }[state.lower];
+    return { vol: [s.vol, d.v[i]], rsi: [s.rsi, d.rsi[i]], macd: [s.macd, d.macd[i]], ai: [s.ai, d.ai[i]], rel: [s.rel, d.rel[i]], ewo: [s.ewo, d.ewo[i]] }[state.lower];
   }
   const ld = (d, arr) => d.d.map((time, i) => (fin(arr[i]) ? { time, value: arr[i] } : { time }));
   function setStockData(d) {
@@ -522,6 +586,14 @@
     s.mh.setData(d.d.map((time, i) => (fin(d.macd[i]) && fin(d.sig[i]) ? { time, value: d.macd[i] - d.sig[i], color: (d.macd[i] >= d.sig[i] ? t.up : t.down) + "99" } : { time })));
     s.ai.setData(ld(d, d.ai));
     s.rel.setData(ld(d, d.rel));
+    s.ewo.setData(d.d.map((time, i) => (fin(d.ewo[i]) ? { time, value: d.ewo[i], color: (d.ewo[i] >= 0 ? t.up : t.down) + "aa" } : { time })));
+    const onBars = new Set(d.d);
+    const path = (cnt) => (cnt ? cnt.pts.filter(([dt]) => onBars.has(dt)).map(([time, value]) => ({ time, value })) : []);
+    s.ewp.setData(path(d.ewc && d.ewc.primary));
+    s.ewa.setData(path(d.ewc && d.ewc.alt));
+    for (const b of document.querySelectorAll("#st-over .tog")) b.disabled = d.tf !== "D" && ["st", "bb", "ev"].includes(b.dataset.o);
+    for (const b of document.querySelectorAll("#st-lower button")) b.disabled = d.tf !== "D" && ["ai", "rel"].includes(b.dataset.l);
+    if (d.tf !== "D" && ["ai", "rel"].includes(state.lower)) state.lower = "vol";
     applyOverlays();
     setLower(state.lower);
   }
@@ -534,12 +606,28 @@
     for (const b of document.querySelectorAll("#st-over .tog")) b.setAttribute("aria-pressed", String(!!o[b.dataset.o]));
     const short = { brk55: "BO", hi52: "52H", pp: "PP", sqz: "SQ", stup: "ST", gc: "GC", tt: "TT", s2: "S2", pb: "PB", vcp: "VCP", macd: "M", vol: "V", brkdn: "BD", lo52: "52L", stdn: "ST", dc: "DC", s4: "S4", dist: "D", ob: "OB" };
     // Only setups with a measured edge on NEPSE are drawn (the side panel lists all of them).
-    const marks = o.ev ? d.ev.filter(([, code]) => S.events[code] && ["up", "down"].includes(S.events[code].verdict))
+    s.ewp.applyOptions({ visible: o.ew }); s.ewa.applyOptions({ visible: o.ew });
+    const marks = o.ev && d.tf === "D" ? d.ev.filter(([, code]) => S.events[code] && ["up", "down"].includes(S.events[code].verdict))
       .sort((a, b) => a[0] - b[0]).map(([i, code]) => {
         const up = S.events[code].verdict === "up";
         return { time: d.d[i], position: up ? "belowBar" : "aboveBar", shape: up ? "arrowUp" : "arrowDown", color: up ? t.up : t.down, size: 1, text: short[code] };
       }) : [];
+    const cnt = d.ewc && d.ewc.primary, onBars = new Set(d.d);
+    if (o.ew && cnt) {
+      cnt.pts.forEach(([time, price, lab], k) => {
+        if (!onBars.has(time) || lab === "0") return;
+        const hiPt = k > 0 ? price > cnt.pts[k - 1][1] : price > cnt.pts[1][1];
+        marks.push({ time, position: hiPt ? "aboveBar" : "belowBar", shape: "circle", color: t.accent, size: 0.6, text: lab + (k === cnt.pts.length - 1 ? "?" : "") });
+      });
+      marks.sort((a, b) => (a.time < b.time ? -1 : a.time > b.time ? 1 : 0));
+    }
     s.candles.setMarkers(marks);
+    for (const l of sc.ewLines) s.candles.removePriceLine(l);
+    sc.ewLines = [];
+    if (o.ew && cnt) {
+      (cnt.targets || []).slice(0, 2).forEach((p, k) => sc.ewLines.push(s.candles.createPriceLine({ price: p, color: t.accent, lineWidth: 1, lineStyle: LC.LineStyle.Dotted, axisLabelVisible: true, title: k ? "" : "wave target" })));
+      if (fin(cnt.invalid)) sc.ewLines.push(s.candles.createPriceLine({ price: cnt.invalid, color: t.warn || t.down, lineWidth: 1, lineStyle: LC.LineStyle.Dotted, axisLabelVisible: true, title: "invalidation" }));
+    }
     for (const l of sc.srLines) s.candles.removePriceLine(l);
     sc.srLines = [];
     if (o.sr) {
@@ -553,16 +641,28 @@
     s.vol.applyOptions({ visible: mode === "vol" });
     s.rsi.applyOptions({ visible: mode === "rsi" });
     for (const k of ["mh", "macd", "sig"]) s[k].applyOptions({ visible: mode === "macd" });
+    s.ewo.applyOptions({ visible: mode === "ewo" });
     s.ai.applyOptions({ visible: mode === "ai" });
     s.rel.applyOptions({ visible: mode === "rel" });
     for (const b of document.querySelectorAll("#st-lower button")) b.setAttribute("aria-pressed", String(b.dataset.l === mode));
     stockLegend(null);
   }
   function setRange(n) {
-    state.range = n;
+    const tf = sc.doc.tf;
+    state.range[tf] = n;
     const len = sc.doc.d.length;
     sc.c1.timeScale().setVisibleLogicalRange({ from: Math.max(0, len - n) - 0.5, to: len - 1 + 3 });
-    for (const b of document.querySelectorAll("#st-range button")) b.setAttribute("aria-pressed", String(Number(b.dataset.r) === n));
+    $("st-range").innerHTML = RANGES[tf].map(([r, lab]) => `<button type="button" data-r="${r}" aria-pressed="${r === n}">${lab}</button>`).join("");
+  }
+  function setTf(tf) {
+    state.tf = tf;
+    for (const b of document.querySelectorAll("#st-tf button")) b.setAttribute("aria-pressed", String(b.dataset.tf === tf));
+    if (!sc || !sc.detail) return;
+    sc.doc = viewDoc(sc.detail, tf);
+    sc.c1.priceScale("right").applyOptions({ mode: sc.doc.tf === "M" ? LC.PriceScaleMode.Logarithmic : LC.PriceScaleMode.Normal });
+    setStockData(sc.doc);
+    setRange(state.range[sc.doc.tf]);
+    renderEW(bySym[sc.detail.s], sc.detail);
   }
   function stockLegend(i) {
     if (!sc || !sc.doc) return;
@@ -573,7 +673,9 @@
     let h = `<span class="item"><b>${esc(d.s)}</b></span><span class="item">${d.d[k]}</span>` +
       `<span class="item opt">O ${fmt(d.o[k])}</span><span class="item opt">H ${fmt(d.h[k])}</span><span class="item opt">L ${fmt(d.l[k])}</span>` +
       `<span class="item">C <b>${fmt(d.c[k])}</b></span><span class="item ${cls(chg)}">${pct(chg, 2)}</span>`;
-    if (state.over.ma) h += `<span class="item">${sw(t.ma[0])}20 ${fmt(d.m20[k])}</span><span class="item">${sw(t.ma[1])}50 ${fmt(d.m50[k])}</span><span class="item">${sw(t.ma[2], 1)}200 ${fmt(d.m200[k])}</span>`;
+    const u = d.tf === "D" ? "" : d.tf === "W" ? "w" : "m";
+    if (state.over.ma) h += `<span class="item">${sw(t.ma[0])}${d.ma[0]}${u} ${fmt(d.m20[k])}</span><span class="item">${sw(t.ma[1])}${d.ma[1]}${u} ${fmt(d.m50[k])}</span><span class="item">${sw(t.ma[2], 1)}${d.ma[2]}${u} ${fmt(d.m200[k])}</span>`;
+    if (state.over.ew && d.ewc && d.ewc.primary) h += `<span class="item">${sw(t.accent)}${esc(d.ewc.primary.label)}${d.ewc.alt ? ` <span class="opt">· alt ${esc(d.ewc.alt.code)} (dashed)</span>` : ""}</span>`;
     if (state.over.st && fin(d.st[k])) h += `<span class="item">${sw(d.sd[k] === 1 ? t.up : t.down)}Supertrend ${fmt(d.st[k])}</span>`;
     $("st-lg1").innerHTML = h;
     const L = {
@@ -582,6 +684,7 @@
       macd: `<b>MACD 12/26/9</b> ${sw(t.accent)}${fin(d.macd[k]) ? d.macd[k].toFixed(2) : "–"} ${sw(t.ma[1])}signal ${fin(d.sig[k]) ? d.sig[k].toFixed(2) : "–"}`,
       ai: `<b>AI score</b> ${d.ai[k] ?? "–"} <span class="opt">· out-of-sample: each day scored by a model that had not seen it</span>`,
       rel: `<b>vs NEPSE</b> ${fin(d.rel[k]) ? d.rel[k].toFixed(1) : "–"} <span class="opt">· price ÷ index, 100 at the left edge; rising = beating the index</span>`,
+      ewo: `<b>Elliott Wave Oscillator</b> ${fin(d.ewo[k]) ? signed(d.ewo[k], 2) + "%" : "–"} <span class="opt">· 5 − 35-${TF_UNIT[d.tf]} average; wave 3 usually carries its peak, wave 5 a lower one</span>`,
     };
     $("st-lg2").innerHTML = `<span class="item">${L[state.lower]}</span>`;
   }
@@ -597,11 +700,15 @@
     try { d = await loadDetail(sym); } catch (e) { $("st-scores").innerHTML = `<p class="quiet">Could not load ${esc(sym)}: ${esc(e.message)}</p>`; return; }
     if (state.sym !== sym) return;
     if (!sc) makeStockCharts();
-    sc.doc = d;
-    setStockData(d);
-    setRange(state.range);
+    sc.detail = d;
+    for (const b of document.querySelectorAll("#st-tf button")) b.disabled = !d.wk && b.dataset.tf !== "D";
+    sc.doc = viewDoc(d, d.wk ? state.tf : "D");
+    sc.c1.priceScale("right").applyOptions({ mode: sc.doc.tf === "M" ? LC.PriceScaleMode.Logarithmic : LC.PriceScaleMode.Normal });
+    setStockData(sc.doc);
+    setRange(state.range[sc.doc.tf]);
     renderStockHead(st, d);
     renderStockSide(st, d);
+    renderEW(st, d);
   }
   function renderStockHead(st, d) {
     $("st-head").innerHTML =
@@ -640,6 +747,47 @@
       `<tr class="now"><td>${fmt(st.c)}</td><td>now</td><td></td></tr>` +
       (d.sup.length ? `<tr><th colspan="3">Support (auto, from swing lows)</th></tr>` + d.sup.map(lv).join("") : "") +
       `</tbody></table><p class="note">52-week range ${fmt(d.lo52)} – ${fmt(d.hi52)} · daily range (ATR) ${fmt(d.atr)} = ${pct((d.atr / st.c) * 100, 1).replace("+", "")} of price</p>`;
+  }
+
+  // ---------------------------------------------------------------- Elliott Wave card
+  const ewBiasCls = (b) => (b > 0 ? "pos" : b < 0 ? "neg" : "");
+  function ewChip(code, tf) {
+    if (!code) return `<span class="ewc none" data-tip="No ${tf ? TF_WORD[tf] + " " : ""}wave count fits">–</span>`;
+    const st = S.ew && S.ew.states[code];
+    const b = st ? st.bias : 0;
+    const ev = ewEvidence(tf, code);
+    return `<span class="ewc ${b > 0 ? "up" : b < 0 ? "dn" : ""}" data-tip="${tf ? `<b>${TF_WORD[tf]}</b>: ` : ""}${esc(st ? st.label : code)}${st ? `<br>Textbook: ${esc(st.next)}` : ""}${ev ? "<br>" + ev : ""}">${tf ? `<i>${tf}</i>` : ""}${esc(code)}</span>`;
+  }
+  function ewEvidence(tf, code) {
+    const E = S.ew && S.ew.evidence;
+    if (!tf || !E || !E[tf] || !E[tf][code]) return "";
+    const x = E[tf][code].h60, h = S.ew.halves || { h1: "first half", h2: "second half" };
+    if (!x || x.h1.ex == null) return "";
+    const word = { up: "beat the average stock", down: "lagged the average stock", none: "no consistent edge", thin: "too few cases" }[x.verdict];
+    return `On NEPSE, next 60 sessions vs the average stock: <b>${pct(x.h1.ex, 1)}</b> (${h.h1}, n ${x.h1.n}) · <b>${pct(x.h2.ex, 1)}</b> (${h.h2}, n ${x.h2.n}): ${word}`;
+  }
+  function renderEW(st, d) {
+    const el = $("st-ew");
+    if (!d.ew) { el.innerHTML = `<h3>Elliott Wave</h3><p class="quiet">Wave counts appear after the next site update.</p>`; return; }
+    const row = (tf) => {
+      const x = d.ew[tf];
+      const on = state.tf === tf && sc && sc.doc && sc.doc.tf === tf;
+      if (!x || !x.primary) return `<div class="ewr${on ? " on" : ""}"><button type="button" class="ewtf" data-tf="${tf}">${TF_WORD[tf]}</button><p class="quiet">Too little history or no count fits.</p></div>`;
+      const p = x.primary, risk = fin(p.invalid) ? (p.invalid / st.c - 1) * 100 : null;
+      const tg = (p.targets || []).map((v) => `${fmt(v)} <small class="${cls(v - st.c)}">${pct((v / st.c - 1) * 100)}</small>`).join(" · ");
+      const ev = ewEvidence(tf, p.code);
+      return `<div class="ewr${on ? " on" : ""}"><button type="button" class="ewtf" data-tf="${tf}" aria-label="Show the ${TF_WORD[tf]} chart">${TF_WORD[tf]}</button>` +
+        `<div class="ewh"><b class="${ewBiasCls(p.bias)}">${esc(p.label)}</b><span class="fitb" data-tip="How well the swings fit Elliott's Fibonacci guidelines (0–100); ${esc(p.deg)} degree">fit ${Math.round(p.score * 100)}</span></div>` +
+        `<p class="ewn">Next: ${esc(p.next)}.</p>` +
+        (tg ? `<p class="ewk"><span>Target</span>${tg}</p>` : "") +
+        (fin(p.invalid) ? `<p class="ewk"><span>Invalid if</span>${p.bias > 0 ? "below" : "above"} ${fmt(p.invalid)} <small class="${cls(risk)}">${pct(risk)}</small></p>` : "") +
+        (x.alt ? `<p class="ewk"><span>Alternate</span>${esc(x.alt.label)} <small>fit ${Math.round(x.alt.score * 100)}</small></p>` : "") +
+        (ev ? `<p class="ewev">${ev}</p>` : "") + `</div>`;
+    };
+    const bull = ["D", "W", "M"].filter((tf) => d.ew[tf] && d.ew[tf].primary && d.ew[tf].primary.bias > 0).length;
+    const bear = ["D", "W", "M"].filter((tf) => d.ew[tf] && d.ew[tf].primary && d.ew[tf].primary.bias < 0).length;
+    el.innerHTML = `<h3>Elliott Wave <small>${bull} of 3 timeframes bullish${bear ? `, ${bear} bearish` : ""}</small></h3>` + ["D", "W", "M"].map(row).join("") +
+      `<p class="note">Counted automatically and re-read as new swings form; "?" marks the wave still running. ${S.ew && S.ew.evidence ? `Evidence from the deep research run of ${esc(S.ew.deep_date)}.` : `Run <code>scripts/deep_research.py</code> to measure what each state was followed by on NEPSE.`} The textbook "next move" is a description, not a forecast.</p>`;
   }
 
   // ---------------------------------------------------------------- sectors
@@ -815,6 +963,166 @@
       `<li><b>Limits:</b> it sees only prices and turnover, not earnings, dividends, rates or NRB policy. Past behaviour, not advice.</li></ul>`;
   }
 
+  // ---------------------------------------------------------------- deep picks (data/deep.json, from scripts/deep_research.py)
+  let DP = null, dpChart = null, dpObs = null;
+  state.dp = { h: 20, tf: "D", eh: 60, all: false };
+  async function openDeep() {
+    if (DP === null) {
+      try {
+        const res = await fetch("data/deep.json", { cache: "no-cache" });
+        if (!res.ok) throw new Error("HTTP " + res.status);
+        DP = await res.json();
+      } catch (e) {
+        DP = false;
+      }
+    }
+    renderDeep();
+  }
+  const H = (o, h) => o[h] || o[String(h)];
+  function dpSeg(key, opts, cur) {
+    return `<div class="seg sm" role="group">${opts.map(([v, lab]) => `<button type="button" data-dp="${key}:${v}" aria-pressed="${String(v) === String(cur)}">${lab}</button>`).join("")}</div>`;
+  }
+  function renderDeep() {
+    if (DP === false || DP === null) {
+      $("dp-head").innerHTML = `<div class="card dp-empty"><h2>No deep research run yet</h2><p>This view shows the heavier analysis that runs on your own computer, not on GitHub: multi-timeframe Elliott Wave counts tested without look-ahead, and an ensemble of models for 20, 60 and 120 sessions. Run it, commit <code>data/deep/</code>, and the site picks it up:</p><pre>pip install -r scripts/requirements.txt lightgbm\npython scripts/deep_research.py --log</pre></div>`;
+      for (const id of ["dp-picks-block", "dp-models", "dp-dec", "dp-port", "dp-ew", "dp-trades", "dp-methods", "dp-how", "dp-all"]) $(id).hidden = true;
+      return;
+    }
+    for (const id of ["dp-picks-block", "dp-models", "dp-dec", "dp-port", "dp-ew", "dp-trades", "dp-methods", "dp-how", "dp-all"]) $(id).hidden = false;
+    const D = DP, hz = state.dp.h;
+    const behind = Math.round((Date.parse(S.last_date) - Date.parse(D.last_date)) / 86400000);
+    const C20 = H(D.conviction, 20).portfolio, M = (h) => H(D.models, h);
+    // headline facts, all computed from the run
+    let nState = 0, nEdge = 0, nTr = 0, nTrDown = 0;
+    for (const tf of ["D", "W", "M"]) for (const x of Object.values(D.ew_evidence[tf] || {})) { nState++; const v = x.h60.verdict; if ((v === "up" && x.bias > 0) || (v === "down" && x.bias < 0)) nEdge++; }
+    for (const tf of Object.keys(D.trade_evidence || {})) for (const x of Object.values(D.trade_evidence[tf])) { nTr++; if (x.ex < 0) nTrDown++; }
+    $("dp-head").innerHTML =
+      `<div class="dp-hero card"><div class="dp-hero-t"><h2>Deep research <small>data through ${esc(D.last_date)} · ${D.mode} run, ${D.n_settings} model settings, ${Math.round(D.runtime_s / 60)} min on ${D.jobs} workers</small></h2>` +
+      (behind > 0 ? `<p class="stale-note">⚠ This run is <b>${behind} day${behind > 1 ? "s" : ""}</b> older than today's data (${esc(S.last_date)}). Prices below are from the run; re-run <code>python scripts/deep_research.py --log</code> and commit <code>data/deep/</code> to refresh.</p>` : "") +
+      `<ul class="dp-facts">` +
+      `<li><b>Elliott Wave as a rule:</b> ${nEdge} of ${nState} wave states (daily, weekly, monthly) did what the textbook says in both periods; trading the bullish counts to their Fibonacci targets lagged the average stock in ${nTrDown} of ${nTr} tests. Read the wave counts as a map of the swings, not as signals.</li>` +
+      `<li><b>Inputs, tested out of sample:</b> ${D.horizons.map((h) => { const a = H(D.models, h).ablation; return `${h} sessions: ${a.with_ew.toFixed(3)} with every input, ${a.no_ew_states.toFixed(3)} without the wave states, ${a.without_ew.toFixed(3)} with the daily AI's inputs only`; }).join("; ")} (rank correlation). ` +
+      `${D.horizons.filter((h) => { const a = H(D.models, h).ablation; return a.no_ew_states >= a.with_ew; }).length >= 2 ? "The wave states themselves add nothing; what helps is the weekly and monthly readings (oscillators, averages), which mostly signal that extended stocks fall back." : "The wave states add a little on top of the weekly and monthly readings."} ` +
+      `The final models use: ${D.horizons.map((h) => `${h}s ${esc((H(D.models, h).final || {}).inputs || "all inputs")}`).join(", ")}.</li>` +
+      `<li><b>Conviction top 10, re-ranked every 20 sessions:</b> ${pct(C20.cagr, 1)}/yr after ${D.trade_rules.cost}% costs vs ${pct(C20.mkt, 1)}/yr for the average stock, worst drawdown ${pct(C20.maxdd, 0)}; deflated Sharpe ${C20.dsr ?? "–"} (${C20.dsr >= 0.95 ? "convincing" : "not yet statistically convincing: treat it as a filter"}).</li></ul></div></div>`;
+    $("dp-picks-sub").textContent = `top conviction among liquid stocks, at most 2 per sector · conviction = average rank of the 20-, 60- and 120-session models`;
+    $("dp-picks").innerHTML = D.picks.map((x) => dpCard(x, D)).join("");
+    renderDeepModels(D);
+    renderDeepPort(D, hz);
+    renderDeepEW(D);
+    renderDeepTrades(D);
+    renderDeepMethods(D);
+    renderDeepHow(D);
+    renderDeepAll();
+  }
+  function convRing(v, size = 46) {
+    if (!fin(v)) return ring(null, size);
+    return ring(v, size).replace(/data-tip="[^"]*"/, `data-tip="Conviction <b>${v}</b>/99 · average within-day rank of the 20-, 60- and 120-session models"`).replace(/aria-label="AI score/, 'aria-label="Conviction');
+  }
+  function dpCard(x, D) {
+    const now = bySym[x.s], pl = x.plan;
+    const move = now && fin(now.c) && D.last_date !== S.last_date ? `<span class="m">now ${fmt(now.c)} <span class="${cls(now.c - x.c)}">${pct((now.c / x.c - 1) * 100)}</span></span>` : "";
+    const hb = (h) => `<span class="hz" data-tip="${h}-session model: rank ${x.h[h]} of 99"><i style="--h:${x.h[h]}%"></i><small>${h}</small></span>`;
+    return `<div class="scard dp-card" data-sym="${esc(x.s)}" tabindex="0" role="link" aria-label="Open ${esc(x.s)}">` +
+      `<div class="sc-top"><div class="nm"><b>${esc(x.s)}</b>${star(x.s)}<small>${esc(x.sec)}</small></div><div class="dp-r">${D.horizons.map(hb).join("")}${convRing(x.conv)}</div></div>` +
+      `<div class="sc-px"><b>${fmt(x.c)}</b><span class="quiet">at ${esc(D.last_date)}</span>${move}</div>` +
+      `<div class="ewrow">${["D", "W", "M"].map((tf) => ewChip(x.ew[tf] && x.ew[tf].code, tf)).join("")}<span class="quiet">${x.bull}/3 bullish</span></div>` +
+      `<table class="plan"><tbody>` +
+      `<tr><td>Buy</td><td>next open, near ${fmt(pl.entry)}</td></tr>` +
+      `<tr><td>Stop</td><td>${fmt(pl.stop)} <small class="neg">−${pl.risk}%</small></td></tr>` +
+      `<tr><td>Target</td><td>${fmt(pl.target)} <small class="pos">+${pl.reward}%</small> <small class="quiet">R:R ${pl.rr ?? "–"}</small></td></tr>` +
+      `</tbody></table><p class="plan-src">${esc(pl.src)}${now && fin(now.ai) ? ` · daily AI ${now.ai}` : ""}</p></div>`;
+  }
+  function renderDeepModels(D) {
+    const rows = D.horizons.map((h) => {
+      const m = H(D.models, h), c = H(D.conviction, h), p = c.portfolio, a = m.ablation;
+      return `<tr><td><b>${h} sessions</b></td><td>${c.ic.toFixed(3)}</td><td>${a.with_ew.toFixed(3)}</td><td>${a.no_ew_states.toFixed(3)}</td><td>${a.without_ew.toFixed(3)}</td>` +
+        `<td class="${m.pbo != null && m.pbo < 0.5 ? "pos" : "neg"}">${m.pbo ?? "–"}</td><td class="${cls(p.cagr - p.mkt)}">${pct(p.cagr, 1)}</td><td>${pct(p.mkt, 1)}</td><td>${pct(p.maxdd, 0)}</td>` +
+        `<td class="${p.dsr >= 0.95 ? "pos" : ""}">${p.dsr ?? "–"}</td></tr>`;
+    }).join("");
+    $("dp-models").innerHTML = `<h3>Does it work? <small>walk-forward by year from 2020; settings chosen only from earlier years</small></h3>` +
+      `<div class="table-wrap flat"><table class="evt"><thead><tr><th>Horizon</th>` +
+      `<th data-tip="Daily rank correlation of the conviction score with the return vs the average stock">Conviction IC</th>` +
+      `<th data-tip="Default tree model with every input">All inputs</th><th data-tip="Same model without the Elliott wave states">No wave states</th><th data-tip="Same model with only the daily AI's inputs">Daily inputs only</th>` +
+      `<th data-tip="Probability of backtest overfitting (CSCV over all settings tried); under 0.5 is good">PBO</th>` +
+      `<th data-tip="Top 10 by conviction, equal weight, rebalanced every horizon, after costs">Top 10 /yr</th><th>Avg stock /yr</th><th>Max drawdown</th>` +
+      `<th data-tip="Deflated Sharpe ratio: probability the edge over the average stock is real given every setting tried; above 0.95 is convincing">Deflated Sharpe</th></tr></thead><tbody>${rows}</tbody></table></div>` +
+      `<p class="note">IC = rank correlation with the next ${D.horizons.join("/")} sessions' return vs the average stock (0 = no skill; 0.05–0.10 is useful for ranking). Each test year is predicted by models trained only on data that ended a horizon + 2 sessions earlier.</p>`;
+  }
+  function renderDeepPort(D, hz) {
+    const c = H(D.conviction, hz), p = c.portfolio, v = p.variants || {}, t = theme();
+    $("dp-dec").innerHTML = `<h3>Return vs the average stock, by conviction decile ${dpSeg("h", D.horizons.map((h) => [h, h + "s"]), hz)}</h3>` +
+      vbars(c.deciles, c.deciles.map((_, i) => String(i + 1)), { label: "Excess return by conviction decile", foot: ["← lowest", "highest →"], fmt: (x) => signed(x, 2), tip: (x, i) => `Decile ${i + 1}: ${pct(x, 2)} vs the average stock over ${hz} sessions` }) +
+      `<p class="note">% over ${hz} sessions from the next open, out of sample. A useful ranking rises from left to right.</p>`;
+    const vr = (k, lab) => (v[k] ? `<tr><td>${lab}</td><td class="${cls(v[k].cagr - v[k].mkt)}">${pct(v[k].cagr, 1)}</td><td>${pct(v[k].maxdd, 0)}</td><td>${v[k].sharpe ?? "–"}</td></tr>` : "");
+    $("dp-port-head").innerHTML = `<h3>Top 10 by conviction, held ${hz} sessions <small>${p.periods} rebalances · ${p.turnover}% replaced each time</small></h3>` +
+      `<div class="table-wrap flat dp-var"><table class="evt"><thead><tr><th>Risk control</th><th>/yr after costs</th><th>Worst drawdown</th><th>Sharpe</th></tr></thead><tbody>` +
+      vr("none", "None (hold to rebalance)") + vr("atr", "Stop 2.5 × ATR below entry") + vr("wave", "Stop at the wave invalidation") + vr("regime", "Cash when breadth < 50% above 50-day") +
+      `<tr class="quiet"><td>Average stock</td><td>${pct(p.mkt, 1)}</td><td></td><td></td></tr></tbody></table></div>`;
+    $("dp-port-lg").innerHTML = [["Conviction top 10 (after costs)", t.accent], ["Average stock", t.ink2]].map(([n, col]) => `<span class="item"><span class="sw sw-line" style="background:${col}"></span>${n}</span>`).join("") + `<span class="item opt">growth of 100, log scale</span>`;
+    const el = $("c-dport");
+    if (dpChart) { dpChart.remove(); dpChart = null; }
+    if (!c.curve) return;
+    dpChart = LC.createChart(el, Object.assign(chartOpts(t, true), { rightPriceScale: { borderColor: t.border, mode: LC.PriceScaleMode.Logarithmic } }));
+    const so = (color, w) => ({ color, lineWidth: w, priceLineVisible: false, lastValueVisible: true, priceFormat: { type: "price", precision: 0, minMove: 1 } });
+    dpChart.addLineSeries(so(t.ink2, 1.5)).setData(c.curve.d.map((time, i) => ({ time, value: c.curve.mkt[i] })));
+    dpChart.addLineSeries(so(t.accent, 2)).setData(c.curve.d.map((time, i) => ({ time, value: c.curve.top[i] })));
+    if (!dpObs) { dpObs = new ResizeObserver(() => dpChart && dpChart.resize(el.clientWidth, el.clientHeight)); dpObs.observe(el); }
+    dpChart.resize(el.clientWidth, el.clientHeight);
+    dpChart.timeScale().fitContent();
+  }
+  function renderDeepEW(D) {
+    const tf = state.dp.tf, eh = state.dp.eh, E = D.ew_evidence[tf] || {}, h = D.halves;
+    const VW = { up: ["▲", "beat the average"], down: ["▼", "lagged the average"], none: ["●", "no consistent edge"], thin: ["●", "too few cases"] };
+    const rows = Object.entries(E).map(([code, x]) => {
+      const y = x["h" + eh];
+      const agree = (y.verdict === "up" && x.bias > 0) || (y.verdict === "down" && x.bias < 0);
+      const against = (y.verdict === "up" && x.bias < 0) || (y.verdict === "down" && x.bias > 0);
+      const c2 = (z) => (z.ex == null ? `<td>–</td>` : `<td class="${cls(z.ex)}">${pct(z.ex, 2)} <small class="quiet">n ${nf0.format(z.n)} · ${z.hit}%</small></td>`);
+      return `<tr><td>${ewChip(code, tf)} ${esc(x.label)}</td><td class="${x.bias > 0 ? "pos" : "neg"}">${x.bias > 0 ? "bullish" : "bearish"}</td><td>${x.share}%</td>${c2(y.h1)}${c2(y.h2)}` +
+        `<td><span class="vb v-${y.verdict}">${VW[y.verdict][0]}</span> ${VW[y.verdict][1]}${agree ? " <b class=pos>✓ as textbook</b>" : against ? " <b class=neg>opposite of textbook</b>" : ""}</td></tr>`;
+    }).join("");
+    $("dp-ew").innerHTML = `<h3>Elliott Wave states: what followed on NEPSE ${dpSeg("tf", [["D", "Daily"], ["W", "Weekly"], ["M", "Monthly"]], tf)} ${dpSeg("eh", D.horizons.map((x) => [x, x + " sessions"]), eh)}</h3>` +
+      `<div class="table-wrap flat"><table class="evt"><thead><tr><th>State</th><th>Textbook</th><th>Share of days</th><th>${esc(h.h1)}</th><th>${esc(h.h2)}</th><th>On NEPSE</th></tr></thead><tbody>${rows}</tbody></table></div>` +
+      `<p class="note">Return vs the average stock over the next ${eh} sessions from the next open, on the first day each state appeared (n = cases, % = how often it beat the average). Counts are read point-in-time: only bars up to that day, and on weekly/monthly charts only completed bars. A verdict needs both periods to agree.</p>`;
+  }
+  function renderDeepTrades(D) {
+    const T = D.trade_evidence || {}, rules = D.trade_rules;
+    const rows = [];
+    for (const tf of ["D", "W", "M"]) for (const [code, x] of Object.entries(T[tf] || {})) {
+      rows.push(`<tr><td>${TF_WORD[tf]}</td><td>${ewChip(code, tf)} ${esc((D.states[code] || {}).label || code)}</td><td>${nf0.format(x.n)}</td><td>${x.win}%</td><td>${x.stop}%</td>` +
+        `<td class="${cls(x.ret)}">${pct(x.ret, 2)}</td><td>${pct(x.mkt, 2)}</td><td class="${cls(x.ex)}"><b>${pct(x.ex, 2)}</b></td><td>${x.R}</td><td>${x.days}</td></tr>`);
+    }
+    $("dp-trades").innerHTML = `<h3>Trading the bullish counts <small>buy next open · sell at the Fibonacci target, the invalidation level or a time limit</small></h3>` +
+      `<div class="table-wrap flat"><table class="evt"><thead><tr><th>Chart</th><th>Count</th><th>Trades</th><th>Hit target</th><th>Stopped</th><th>Avg return</th><th>Avg stock, same days</th><th>Excess</th><th data-tip="Average return in units of the initial risk (entry − stop)">Avg R</th><th>Median days</th></tr></thead><tbody>${rows.join("")}</tbody></table></div>` +
+      `<p class="note">Since mid-2018, each trade from the first day a bullish count (fit ≥ ${rules.min_score}) appeared; time limit ${Object.entries(rules.hold).map(([k, v]) => `${TF_WORD[k]} ${v}`).join(", ")} sessions; ${rules.cost}% round-trip cost. "Excess" compares with the average stock over the same days.</p>`;
+  }
+  function renderDeepMethods(D) {
+    const eh = state.dp.eh;
+    $("dp-methods").innerHTML = `<h3>Single readings, ${eh} sessions</h3>` +
+      hbars(D.methods.map((m) => ({ label: m.name, v: m["ic" + eh], note: m["pos" + eh] + " yrs", tip: `${m.name}: rank correlation ${signed(m["ic" + eh], 3)} with the next ${eh} sessions' return vs the average stock; positive in ${m["pos" + eh]} years` })), { fmt: (v) => signed(v, 3) }) +
+      `<p class="note">Each reading alone, as a ranker (2020 on). Negative = high readings were followed by below-average returns: on NEPSE, weekly and monthly strength tended to reverse.</p>`;
+  }
+  function renderDeepHow(D) {
+    const L = D.live || {};
+    $("dp-how").innerHTML = `<h3>Run it yourself</h3><pre class="cmd">pip install -r scripts/requirements.txt lightgbm\npython scripts/deep_research.py --log        # full: ~${Math.max(1, Math.round(D.runtime_s / 60))} min here on ${D.jobs} cores\npython scripts/deep_research.py --quick      # a check\npython scripts/deep_research.py --jobs 32    # HPC node\ngit add data/deep && git commit -m "Deep research run" && git push</pre>` +
+      `<ul class="how"><li><b>Inputs:</b> the daily AI's ${H(D.models, 20).settings ? "" : ""}readings plus Elliott Wave state, fit, target and invalidation on daily/weekly/monthly bars, the Elliott Wave Oscillator on each, Elder's triple screen, Weinstein's 30-week stage, Faber's 10-month rule, weekly RSI.</li>` +
+      `<li><b>Models:</b> gradient-boosted trees${D.lightgbm ? " (scikit-learn and LightGBM)" : ""} and ridge regression, ${D.n_settings} settings, for 20/60/120 sessions; trained through ${esc(H(D.trained_through, 20))}.</li>` +
+      `<li><b>Forward test:</b> ${L.days ? `${L.days} logged day${L.days > 1 ? "s" : ""} since ${esc(L.since)}${L.n20 ? `; 20-session result so far ${pct(L.ex20, 2)} vs the average stock (${L.n20} days)` : "; scored once 20 sessions pass"}` : "run with <code>--log</code> to start a record nobody can tune afterwards"} (<code>data/deep/deep-picks-log.csv</code>).</li>` +
+      `<li><b>Limits:</b> prices and turnover only, no earnings, dividends or news. Past behaviour, not advice.</li></ul>`;
+  }
+  function renderDeepAll() {
+    const D = DP;
+    if (!D) return;
+    const rows = state.dp.all ? D.all : D.all.slice(0, 40);
+    $("dp-all").innerHTML = `<h3>Every scored stock <small>${D.all.length} stocks, by conviction</small></h3>` +
+      `<div class="table-wrap flat"><table class="evt dp-allt"><thead><tr><th>#</th><th>Stock</th><th>Sector</th><th>Conviction</th><th>20</th><th>60</th><th>120</th><th>Waves D·W·M</th><th>Liquid</th></tr></thead><tbody>` +
+      rows.map((x, i) => `<tr data-sym="${esc(x.s)}" tabindex="0"><td>${i + 1}</td><td><b>${esc(x.s)}</b></td><td class="quiet">${esc(x.sec)}</td>` +
+        `<td><span class="aic"><span class="aibar"><i style="width:${x.conv}%"></i></span><b>${x.conv}</b></span></td><td>${x.h[0]}</td><td>${x.h[1]}</td><td>${x.h[2]}</td>` +
+        `<td class="ewcell">${x.ew.map((c, k) => ewChip(c, "DWM"[k])).join("")}</td><td>${x.liq ? "✓" : `<span class="quiet" data-tip="Below the ${S.pick_liq_min} lakh/day turnover used for the buy list">thin</span>`}</td></tr>`).join("") +
+      `</tbody></table></div>` + (state.dp.all ? "" : `<button type="button" class="linkish" id="dp-more">Show all ${D.all.length}</button>`);
+  }
+
   // ---------------------------------------------------------------- wiring
   function openSymFromEvent(e) {
     if (e.target.closest(".star")) return false;
@@ -859,7 +1167,17 @@
     for (const b of document.querySelectorAll("#f-tags .tog")) b.addEventListener("click", () => { const f = b.dataset.f; if (state.filters.has(f)) state.filters.delete(f); else state.filters.add(f); renderScreener(); });
     for (const b of document.querySelectorAll("#st-over .tog")) b.addEventListener("click", () => { state.over[b.dataset.o] = !state.over[b.dataset.o]; applyOverlays(); stockLegend(null); });
     for (const b of document.querySelectorAll("#st-lower button")) b.addEventListener("click", () => sc && setLower(b.dataset.l));
-    for (const b of document.querySelectorAll("#st-range button")) b.addEventListener("click", () => sc && setRange(Number(b.dataset.r)));
+    $("st-range").addEventListener("click", (e) => { const b = e.target.closest("button[data-r]"); if (b && sc) setRange(Number(b.dataset.r)); });
+    for (const b of document.querySelectorAll("#st-tf button")) b.addEventListener("click", () => setTf(b.dataset.tf));
+    $("st-ew").addEventListener("click", (e) => { const b = e.target.closest(".ewtf"); if (b) setTf(b.dataset.tf); });
+    $("v-deep").addEventListener("click", (e) => {
+      if (e.target.closest(".star")) return;
+      const seg = e.target.closest("[data-dp]");
+      if (seg) { const [k, v] = seg.dataset.dp.split(":"); state.dp[k] = k === "h" ? Number(v) : v; renderDeep(); return; }
+      if (e.target.closest("#dp-more")) { state.dp.all = true; renderDeepAll(); return; }
+      const el = e.target.closest("[data-sym]");
+      if (el) go("stock", el.dataset.sym);
+    });
     let rz = null;
     window.addEventListener("resize", () => { clearTimeout(rz); rz = setTimeout(() => { if (state.view === "today") renderMap(); if (state.view === "sectors") renderSectors(); }, 150); });
     const mq = window.matchMedia("(prefers-color-scheme: dark)");
@@ -893,7 +1211,10 @@
       fallback();
       return;
     }
-    for (const st of S.stocks) bySym[st.s] = st;
+    for (const st of S.stocks) {
+      bySym[st.s] = st;
+      st.ewb = (st.ew || []).reduce((a, c) => a + (c && S.ew && S.ew.states[c] ? Math.sign(S.ew.states[c].bias) : 0), 0);
+    }
     $("find-list").innerHTML = S.stocks.map((s) => `<option value="${esc(s.s)}">${esc(s.sec)}</option>`).join("");
     $("f-sec").innerHTML = `<option value="">All sectors</option>` + [...new Set(S.stocks.map((s) => s.sec))].sort().map((s) => `<option>${esc(s)}</option>`).join("");
     renderFresh();

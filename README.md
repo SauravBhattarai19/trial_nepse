@@ -64,13 +64,14 @@ The code that updates data on a daily basis resides in the `.github/workflows` d
 
 **Live: https://sauravbhattarai19.github.io/trial_nepse/**
 
-The site has six views (tabs at the top; each has its own URL, e.g. `#v=stock&q=NABIL`):
+The site has seven views (tabs at the top; each has its own URL, e.g. `#v=stock&q=NABIL`):
 
 | View | What it shows |
 |---|---|
 | **Today** | the market in one strip (NEPSE, breadth score, advancers/decliners, money flow, leading sectors); a "since your last visit" note; your watchlist with alerts; the **AI top-rated** stocks as cards with the reasons behind each score; **technical leaders** (the strongest charts by the textbook, with whether the AI agrees); **review before buying more** (the AI's lowest-rated liquid stocks); the setups that fired today, each with how it has actually done on NEPSE; and a market map (size = turnover, colour = 1D/1W/1M/3M return) |
-| **Screener** | every stock in one sortable table (returns, AI score, trend rating, IBD-style RS, Minervini template, Weinstein stage, RSI, relative volume, recent setups, 90-day sparkline) with one-tap filters |
-| **Stock** | candlesticks with 20/50/200-day averages, Supertrend, Bollinger bands, auto support/resistance, setup markers and the trailing stop; a lower pane for turnover, RSI, MACD, the stock's AI-score history or its strength vs NEPSE; side cards explaining the AI score, recent setups, the trend-template checklist and price levels |
+| **Deep picks** | the buy list from the latest *deep research* run (below): conviction from 20-, 60- and 120-session models, each stock's Elliott Wave counts on daily/weekly/monthly bars, an entry/stop/target plan, and the full evidence (does it work, which inputs help, what each wave state was followed by, stop-loss and breadth-filter tests) |
+| **Screener** | every stock in one sortable table (returns, AI score, trend rating, IBD-style RS, Minervini template, Weinstein stage, automatic Elliott Wave state on D/W/M, RSI, relative volume, recent setups, 90-day sparkline) with one-tap filters |
+| **Stock** | daily, weekly or monthly candlesticks with the automatic Elliott Wave count drawn on (wave labels, the alternate count dashed, Fibonacci target and invalidation lines) and an Elliott Wave Oscillator pane; 20/50/200-day averages, Supertrend, Bollinger bands, auto support/resistance, setup markers and the trailing stop; a lower pane for turnover, RSI, MACD, the stock's AI-score history or its strength vs NEPSE; side cards explaining the AI score, recent setups, the trend-template checklist and price levels |
 | **Sectors** | a relative rotation graph (sectors moving Improving → Leading → Weakening → Lagging against the average stock) and a sector table; tap a sector to screen its stocks |
 | **Market breadth** | the original breadth chart described below |
 | **How it decides** | the evidence: how the AI and 15 well-known methods have ranked NEPSE stocks out of sample, a trading check after costs, every setup's measured record, and the live record of past suggestions |
@@ -121,6 +122,55 @@ sessions have passed: a live record nobody can tune after the fact.
 
 It only sees prices and turnover — not earnings, dividends, interest rates or
 NRB policy. Past behaviour, not investment advice.
+
+### Elliott Wave and deep research (run on your own computer)
+
+`scripts/elliott.py` counts Elliott waves automatically on daily, weekly
+and monthly bars, the way the widely used auto-wave tools do: an ATR
+zigzag at three wave degrees, Elliott's hard rules (wave 2 never beyond
+the start of 1, wave 3 never the shortest, wave 4 never into wave 1's
+range), a Fibonacci fit score, the Elliott Wave Oscillator (5/35), and a
+primary plus an alternate count with targets and the invalidation level.
+The daily site build shows today's counts for every stock (cheap).
+
+`scripts/deep_research.py` is the heavy part and is **not** run by GitHub
+Actions. It reads every wave count point-in-time (no look-ahead; weekly
+and monthly from completed bars only), adds Elder's triple screen,
+Weinstein's 30-week stage, Faber's 10-month rule and weekly/monthly
+oscillators, and fits a grid of gradient-boosted tree (scikit-learn and
+LightGBM) and ridge models for 20, 60 and 120 sessions. Each year from
+2020 on is predicted by models trained only on earlier data, and even
+the choice of model setting and input set is made from earlier years
+only. It reports the probability of backtest overfitting (CSCV) and the
+deflated Sharpe ratio, and writes `data/deep/` (the site's *Deep picks*
+view, `REPORT.md`, and a forward-test log).
+
+```bash
+pip install -r scripts/requirements.txt lightgbm
+python scripts/deep_research.py --log          # full: ~10 min on 4 cores, faster on a Mac with more
+python scripts/deep_research.py --quick        # small grid, ~1.5 min
+python scripts/deep_research.py --jobs 32      # an HPC node: one worker per core
+git add data/deep && git commit -m "Deep research run" && git push   # the site redeploys
+```
+
+Re-run it weekly (Saturday works: the market is closed); the site says
+how old the run is. What the first run found (Dec 2026, out of sample):
+
+- **Elliott Wave as a trading rule did not work on NEPSE.** Buying each
+  bullish count at the next open and selling at its Fibonacci target, its
+  invalidation level or a time limit lagged the average stock in every
+  timeframe and state tested. Almost no wave state was followed by what
+  the textbook says in both 2018–21 and 2022–26.
+- **Wave states added nothing as model inputs**; the weekly/monthly
+  readings did (mostly as mean reversion: stocks far above their weekly
+  and monthly averages tended to lag).
+- The **conviction top 10** (re-ranked every 20 sessions) beat the
+  average stock after 1% costs, but its deflated Sharpe ratio is below
+  0.95, so it is not yet statistically convincing. Use it as a filter.
+  At 20 sessions, stop-losses cut returns; at 60 they roughly halved
+  the drawdown.
+
+See `data/deep/REPORT.md` for the current numbers.
 
 ### Market breadth chart
 

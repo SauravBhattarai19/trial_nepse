@@ -736,3 +736,54 @@ a:focus-visible, button:focus-visible, [tabindex]:focus-visible, select:focus-vi
   .hb-r { grid-template-columns: minmax(0, 1.4fr) minmax(0, 1fr) 48px; }
   .hb-n { display: none; }
 }
+
+/* ---------------------------------------------------------------- Elliott Wave + deep picks */
+.tog:disabled, .seg button:disabled { opacity: .4; cursor: not-allowed; }
+.toolbar #st-tf { margin-left: auto; }
+.ewc { display: inline-flex; align-items: baseline; gap: 2px; font-size: 11px; font-weight: 650; line-height: 1; padding: 3px 5px; border-radius: 5px; border: 1px solid var(--border); color: var(--ink-2); background: var(--surface); white-space: nowrap; font-variant-numeric: tabular-nums; }
+.ewc i { font-style: normal; font-weight: 500; font-size: 9.5px; color: var(--muted); margin-right: 1px; }
+.ewc.up { color: var(--up); border-color: color-mix(in srgb, var(--up) 50%, var(--border)); }
+.ewc.dn { color: var(--down); border-color: color-mix(in srgb, var(--down) 50%, var(--border)); }
+.ewc.none { color: var(--muted); border-style: dashed; }
+.ewcell { white-space: nowrap; }
+.ewcell .ewc { margin-right: 3px; }
+.ewr { border-top: 1px solid var(--grid); padding: 8px 0 6px; display: flex; flex-direction: column; gap: 3px; font-size: 12.5px; }
+.ewr:first-of-type { border-top: 0; padding-top: 2px; }
+.ewr.on { box-shadow: inset 3px 0 0 var(--accent); padding-left: 8px; }
+.ewtf { align-self: flex-start; border: 0; background: none; padding: 0; font: inherit; font-size: 11px; text-transform: uppercase; letter-spacing: .05em; color: var(--muted); cursor: pointer; }
+.ewtf:hover { color: var(--accent); }
+.ewh { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; }
+.ewh b { font-size: 13.5px; }
+.fitb { font-size: 11px; color: var(--muted); white-space: nowrap; }
+.ewn { margin: 0; color: var(--ink-2); }
+.ewk { margin: 0; display: flex; gap: 6px; flex-wrap: wrap; align-items: baseline; }
+.ewk > span { color: var(--muted); width: 64px; flex: none; font-size: 11.5px; }
+.ewev { margin: 2px 0 0; font-size: 11.5px; color: var(--ink-2); background: var(--chip-on); border-radius: 6px; padding: 4px 6px; }
+.seg.sm { display: inline-flex; vertical-align: middle; margin-left: 8px; }
+.seg.sm button { height: 24px; font-size: 11.5px; padding: 0 8px; }
+.dp-hero { margin-bottom: 16px; border-color: var(--accent); }
+.dp-hero h2 { margin: 0 0 6px; font-size: 18px; }
+.dp-hero h2 small { display: block; font-size: 12.5px; font-weight: 400; color: var(--muted); margin-top: 2px; }
+.dp-facts { margin: 6px 0 0; padding-left: 18px; display: flex; flex-direction: column; gap: 6px; font-size: 13.5px; color: var(--ink-2); max-width: 110ch; }
+.dp-facts b { color: var(--ink); }
+.stale-note { margin: 6px 0 8px; padding: 8px 10px; border-radius: 8px; font-size: 13px; background: color-mix(in srgb, var(--warn) 14%, transparent); border: 1px solid color-mix(in srgb, var(--warn) 45%, var(--border)); }
+.dp-empty pre, pre.cmd { background: var(--page); border: 1px solid var(--border); border-radius: 8px; padding: 8px 10px; font-size: 12px; overflow-x: auto; white-space: pre; }
+.dp-r { display: flex; align-items: flex-end; gap: 4px; }
+.hz { display: inline-flex; flex-direction: column; align-items: center; gap: 1px; width: 14px; }
+.hz i { display: block; width: 8px; height: 30px; border-radius: 2px; position: relative; overflow: hidden; }
+.hz i { background: linear-gradient(to top, var(--accent) 0, var(--accent) var(--h, 0), var(--grid) var(--h, 0)); }
+.hz small { font-size: 9px; color: var(--muted); }
+.ewrow { display: flex; gap: 4px; align-items: center; flex-wrap: wrap; font-size: 12px; }
+.ewrow .quiet { margin-left: auto; font-size: 11.5px; }
+.plan { width: 100%; border-collapse: collapse; font-size: 12.5px; font-variant-numeric: tabular-nums; }
+.plan td { padding: 3px 0; border-top: 1px solid var(--grid); }
+.plan td:first-child { color: var(--muted); width: 52px; }
+.plan-src { margin: 0; font-size: 11px; color: var(--muted); }
+.dp-var { margin-bottom: 8px; }
+#c-dport { height: 240px; }
+.dp-allt tbody tr { cursor: pointer; }
+.dp-allt tbody tr:hover { background: var(--chip-on); }
+@media (max-width: 600px) {
+  .toolbar #st-tf { margin-left: 0; }
+  .ewk > span { width: auto; }
+}

@@ -16,6 +16,7 @@
     </div>
     <nav class="tabs" aria-label="Views">
       <a href="#v=today" data-view="today">Today</a>
+      <a href="#v=deep" data-view="deep">Deep picks</a>
       <a href="#v=screener" data-view="screener">Screener</a>
       <a href="#v=stock" data-view="stock">Stock</a>
       <a href="#v=sectors" data-view="sectors">Sectors</a>
@@ -77,6 +78,29 @@
     </section>
   </section>
 
+  <!-- ============================== DEEP PICKS ============================== -->
+  <section class="view" id="v-deep" hidden>
+    <div class="dp-head" id="dp-head"><p class="quiet">Loading the latest deep research run…</p></div>
+    <section class="block" id="dp-picks-block">
+      <div class="block-head"><h2>Buy list</h2><span class="sub-k" id="dp-picks-sub"></span></div>
+      <div class="cards dp-cards" id="dp-picks"></div>
+    </section>
+    <div class="ev-grid">
+      <div class="card span2" id="dp-models"></div>
+      <div class="card" id="dp-dec"></div>
+      <div class="card" id="dp-port">
+        <div id="dp-port-head"></div>
+        <div class="bt-legend" id="dp-port-lg"></div>
+        <div class="chart" id="c-dport"></div>
+      </div>
+      <div class="card span2" id="dp-ew"></div>
+      <div class="card span2" id="dp-trades"></div>
+      <div class="card" id="dp-methods"></div>
+      <div class="card" id="dp-how"></div>
+      <div class="card span2" id="dp-all"></div>
+    </div>
+  </section>
+
   <!-- ============================== SCREENER ============================== -->
   <section class="view" id="v-screener" hidden>
     <div class="filters">
@@ -109,30 +133,32 @@
             <button type="button" class="tog" data-o="bb" aria-pressed="false"><span class="sw sw-line" style="background:var(--muted)"></span>Bollinger</button>
             <button type="button" class="tog" data-o="ev" aria-pressed="true">▲▼ Setups</button>
             <button type="button" class="tog" data-o="sr" aria-pressed="true">— Support/resistance</button>
+            <button type="button" class="tog" data-o="ew" aria-pressed="true"><span class="sw sw-line" style="background:var(--accent)"></span>Elliott waves</button>
           </div>
-          <div class="seg" id="st-range" role="group" aria-label="Range">
-            <button type="button" data-r="63">3M</button><button type="button" data-r="126">6M</button>
-            <button type="button" data-r="250">1Y</button><button type="button" data-r="500">2Y</button>
+          <div class="seg" id="st-tf" role="group" aria-label="Timeframe">
+            <button type="button" data-tf="D" aria-pressed="true">Daily</button><button type="button" data-tf="W" aria-pressed="false">Weekly</button><button type="button" data-tf="M" aria-pressed="false">Monthly</button>
           </div>
+          <div class="seg" id="st-range" role="group" aria-label="Range"></div>
         </div>
         <div class="st-pane"><div class="legend" id="st-lg1"></div><div class="chart" id="st-c1"></div></div>
         <div class="st-lower-bar">
           <div class="seg" id="st-lower" role="group" aria-label="Lower pane">
             <button type="button" data-l="vol">Turnover</button><button type="button" data-l="rsi">RSI</button>
             <button type="button" data-l="macd">MACD</button><button type="button" data-l="ai">AI score</button>
-            <button type="button" data-l="rel">vs NEPSE</button>
+            <button type="button" data-l="rel">vs NEPSE</button><button type="button" data-l="ewo">EWO</button>
           </div>
         </div>
         <div class="st-pane"><div class="legend" id="st-lg2"></div><div class="chart" id="st-c2"></div></div>
       </div>
       <aside class="side">
+        <div class="card" id="st-ew"></div>
         <div class="card" id="st-ai"></div>
         <div class="card" id="st-ev"></div>
         <div class="card" id="st-tt"></div>
         <div class="card" id="st-lv"></div>
       </aside>
     </div>
-    <p class="fine">Prices are adjusted for bonus and rights issues. Setup markers: ▲ followed by better-than-average returns on NEPSE, ▼ by worse, ● no consistent edge (see <a href="#v=evidence">How it decides</a>).</p>
+    <p class="fine">Elliott Wave counts are drawn automatically (zigzag swings at three wave degrees, Elliott's hard rules, Fibonacci fit) and change as new swings form; the weekly and monthly views use their own bars. Prices are adjusted for bonus and rights issues. Setup markers: ▲ followed by better-than-average returns on NEPSE, ▼ by worse, ● no consistent edge (see <a href="#v=evidence">How it decides</a>).</p>
   </section>
 
   <!-- ============================== SECTORS ============================== -->

@@ -12,6 +12,7 @@ on:
     paths:
       - "site/**"
       - "scripts/**"
+      - "data/deep/**"
       - ".github/workflows/update-breadth-chart.yml"
   workflow_dispatch:
 

@@ -43,6 +43,7 @@ import numpy as np
 import pandas as pd
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import elliott  # noqa: E402
 from securities import EQUITY, load_companies  # noqa: E402
 from sectors import UNCLASSIFIED, load_sectors  # noqa: E402
 from stock_features import (  # noqa: E402
@@ -54,6 +55,8 @@ OUT_DIR = ROOT / "_site"
 INDEX_PATH = ROOT / "data" / "nepse-index.csv"
 SIGNAL_LOG = ROOT / "data" / "signal-log.csv"
 PICKS_LOG = ROOT / "data" / "picks-log.csv"
+DEEP_PATH = ROOT / "data" / "deep" / "deep-latest.json"   # written by deep_research.py on your own computer
+WEEKS_SHOWN, MONTHS_SHOWN = 520, 360                     # weekly / monthly bars in each stock file
 
 PANEL_FROM = "2017-01-01"     # cross-sectional work starts here (indicators warm up on full history)
 STUDY_FROM = "2018-06-01"     # real open/high/low from 2018-02-19, plus warm-up
@@ -534,7 +537,7 @@ def main(write_log=False):
     index = pd.read_csv(INDEX_PATH).drop_duplicates("published_date", keep="last").set_index("published_date")
     rr = rrg(p)
     stocks, ev_today = [], {}
-    latest_rows = {}
+    latest_rows, ew_all = {}, {}
     for sym, f in per_stock.items():
         if sym not in active:
             continue
@@ -552,6 +555,8 @@ def main(write_log=False):
                 if ago == 0 and row.date == last:
                     ev_today.setdefault(code, []).append(sym)
         ai = row.get("ai_pct")
+        ew = elliott.analyze(f[["date", "o", "h", "l", "c", "amt"]])
+        ew_all[sym] = ew
         stocks.append({
             "s": sym, "sec": row.sector, "d": row.date.strftime("%Y-%m-%d"),
             "c": r(row.c), "ch1": r(row.eff, 2), "ch5": r(row.r5 * 100, 1), "ch20": r(row.r20 * 100, 1),
@@ -561,6 +566,7 @@ def main(write_log=False):
             "sd": int(row.st_dir), "rsi": r(row.rsi14, 0), "adx": r(row.adx, 0), "rv": r(row.rel_vol, 1),
             "dh": r(row.dist_hi * 100, 1), "ev": sorted(recent, key=lambda x: x[1]),
             "sp": rlist(tail.c.to_numpy(), 2), "uni": bool(row.uni),
+            "ew": [((ew.get(tf) or {}).get("primary") or {}).get("code") for tf in ("D", "W", "M")],
         })
 
     # ------------------------------------------------ suggestions
@@ -626,6 +632,7 @@ def main(write_log=False):
         "model": evidence,
         "pick_liq_min": PICK_LIQ_MIN / 1e5,
         "tt_rules": TT_RULES,
+        "ew": ew_payload(),
     }
     data_dir = OUT_DIR / "data"
     (data_dir / "stocks").mkdir(parents=True, exist_ok=True)
@@ -638,13 +645,36 @@ def main(write_log=False):
             continue
         row = latest_rows[sym]
         whys = {"up": reasons(row, imp, sign, True, 4), "dn": reasons(row, imp, sign, False, 4)} if np.isfinite(row.ai_raw) else {"up": [], "dn": []}
-        write_detail(data_dir / "stocks" / f"{sym}.json", sym, f, rows_of[sym], nepse, row, whys)
+        write_detail(data_dir / "stocks" / f"{sym}.json", sym, f, rows_of[sym], nepse, row, whys, ew_all[sym])
     size = (data_dir / "screener.json").stat().st_size / 1e6
     print(f"wrote screener.json ({size:.1f} MB) and {len(active)} stock files; "
           f"{len(picks)} picks, {len(avoid)} to review, {sum(len(s['syms']) for s in setups)} setups today ({time.time() - t0:.0f}s)")
 
 
-def write_detail(path, sym, f, prow, nepse, row, whys):
+def ew_payload():
+    """Elliott state names, plus what each state was followed by on NEPSE if a
+    deep research run (scripts/deep_research.py, run locally) has been committed."""
+    out = {"states": {c: {"label": v[0], "bias": v[1], "next": v[2]} for c, v in elliott.STATES.items()}}
+    if DEEP_PATH.exists():
+        try:
+            deep = json.loads(DEEP_PATH.read_text())
+            out["evidence"] = deep.get("ew_evidence")
+            out["trades"] = deep.get("trade_evidence")
+            out["halves"] = deep.get("halves")
+            out["deep_date"] = deep.get("last_date")
+        except (ValueError, OSError) as e:
+            print(f"deep research file unreadable, Elliott evidence left out: {e}")
+    return out
+
+
+def tf_bars(f, tf, n):
+    """Weekly / monthly OHLC + turnover for the stock chart's timeframe switch."""
+    b = elliott.resample(elliott.daily_bars(f[["date", "o", "h", "l", "c", "amt"]]), tf).tail(n)
+    return {"d": b.date.dt.strftime("%Y-%m-%d").tolist(), "o": rlist(b.o), "h": rlist(b.h), "l": rlist(b.l),
+            "c": rlist(b.c), "v": rlist(b.amt / 1e5, 1)}
+
+
+def write_detail(path, sym, f, prow, nepse, row, whys, ew):
     t = f.tail(DETAIL_DAYS).reset_index(drop=True)
     ai = prow.set_index(prow.date.dt.strftime("%Y-%m-%d")).ai_pct.reindex(t.date)
     nx = nepse.reindex(t.date).ffill()
@@ -672,6 +702,7 @@ def write_detail(path, sym, f, prow, nepse, row, whys):
         "ev": evs, "sup": sup, "res": res, "tt": tt,
         "stage": int(last.stage), "atr": r(last.atr14), "stop": r(last.st) if last.st_dir == 1 else None,
         "hi52": r(last.hi250), "lo52": r(last.lo250), "why": whys,
+        "ew": ew, "wk": tf_bars(f, "W", WEEKS_SHOWN), "mo": tf_bars(f, "M", MONTHS_SHOWN),
     }
     path.write_text(json.dumps(doc, separators=(",", ":"), allow_nan=False))
 
