@@ -1,23 +1,23 @@
 # Deep research report: data through 2026-12-02
 
-Generated 2026-12-02T23:43:49Z (full run, 28 model settings, 5 min on 4 workers). Everything below is measured walk-forward, without look-ahead: each number comes from data that was not used to make the decision it scores.
+Generated 2026-12-03T01:32:02Z (full run, 28 model settings, 3 min on 8 workers). Everything below is measured walk-forward, without look-ahead: each number comes from data that was not used to make the decision it scores.
 
 ## Today's list
 
 | # | Stock | Sector | Close | Conviction | 20/60/120 | Waves D · W · M | Stop | Target | R:R |
 |---|---|---|---|---|---|---|---|---|---|
 | 1 | MBL | Commercial Banks | 280.1 | 95 | 99/99/88 | AB · AB · AB | 263.75 (−5.8%) | 312.79 (+11.7%) | 2.0 |
-| 2 | SICL | Non Life Insurance | 526.7 | 95 | 90/99/95 | D5 · BB · AC | 501.09 (−4.9%) | 580.86 (+10.3%) | 2.11 |
+| 2 | SICL | Non Life Insurance | 526.7 | 94 | 90/98/95 | D5 · BB · AC | 501.09 (−4.9%) | 580.86 (+10.3%) | 2.11 |
 | 3 | GUFL | Finance | 496.0 | 94 | 92/93/98 | BB · BB · AC | 471.27 (−5.0%) | 540.89 (+9.1%) | 1.82 |
-| 4 | IGI | Non Life Insurance | 370.0 | 94 | 95/96/90 | BB · BB · BB | 351.3 (−5.1%) | 438.9 (+18.6%) | 3.68 |
-| 5 | SIKLES | Hydro Power | 601.0 | 93 | 95/94/91 | AB · AB · U2 | 576.7 (−4.0%) | 649.59 (+8.1%) | 2.0 |
-| 6 | USHEC | Hydro Power | 539.0 | 93 | 93/92/94 | U3 · AB · AB | 502.04 (−6.9%) | 598.24 (+11.0%) | 1.6 |
-| 7 | NABIL | Commercial Banks | 555.0 | 90 | 87/85/99 | AC · U3 · D2 | 524.46 (−5.5%) | 573.0 (+3.2%) | 0.59 |
-| 8 | MDB | Development Banks | 543.0 | 86 | 78/89/91 | D2 · AC · AB | 516.71 (−4.8%) | 672.21 (+23.8%) | 4.92 |
-| 9 | KSBBL | Development Banks | 479.9 | 84 | 85/88/77 | U2 · AB · AB | 456.34 (−4.9%) | 507.0 (+5.6%) | 1.15 |
-| 10 | RLFL | Finance | 392.8 | 79 | 67/85/84 | BB · D3 · AC | 361.6 (−7.9%) | 435.8 (+10.9%) | 1.38 |
-| 11 | SRLI | Life Insurance | 370.5 | 76 | 78/62/87 | U2 · D2 · D2 | 346.21 (−6.6%) | 407.75 (+10.1%) | 1.53 |
-| 12 | SJLIC | Life Insurance | 422.4 | 76 | 89/57/81 | AB · BC · D2 | 405.75 (−3.9%) | 455.71 (+7.9%) | 2.0 |
+| 4 | NABIL | Commercial Banks | 555.0 | 94 | 87/96/99 | AC · U3 · D2 | 524.46 (−5.5%) | 573.0 (+3.2%) | 0.59 |
+| 5 | BNHC | Hydro Power | 260.1 | 94 | 98/95/89 | U2 · U2 · U2 | 244.67 (−5.9%) | 301.0 (+15.7%) | 2.65 |
+| 6 | SIKLES | Hydro Power | 601.0 | 93 | 95/94/91 | AB · AB · U2 | 576.7 (−4.0%) | 649.59 (+8.1%) | 2.0 |
+| 7 | IGI | Non Life Insurance | 370.0 | 92 | 95/92/90 | BB · BB · BB | 351.3 (−5.1%) | 438.9 (+18.6%) | 3.68 |
+| 8 | MDB | Development Banks | 543.0 | 85 | 78/88/91 | D2 · AC · AB | 516.71 (−4.8%) | 672.21 (+23.8%) | 4.92 |
+| 9 | KSBBL | Development Banks | 479.9 | 84 | 85/91/77 | U2 · AB · AB | 456.34 (−4.9%) | 507.0 (+5.6%) | 1.15 |
+| 10 | NTC | Others | 950.0 | 78 | 94/81/59 | U3 · AB · D2 | 887.46 (−6.6%) | 989.9 (+4.2%) | 0.64 |
+| 11 | RLFL | Finance | 392.8 | 77 | 67/79/84 | BB · D3 · AC | 361.6 (−7.9%) | 435.8 (+10.9%) | 1.38 |
+| 12 | JBLB | Microfinance | 1255.9 | 76 | 75/77/74 | U2 · U2 · D2 | 1180.01 (−6.0%) | 1333.0 (+6.1%) | 1.02 |
 
 Wave codes: **U2** Wave 2 pullback in a new uptrend; **U3** Wave 3 up; **U4** Wave 4 pullback; **U5** Wave 5 up (late); **D2** Wave 2 bounce in a downtrend; **D3** Wave 3 down; **D4** Wave 4 bounce in a downtrend; **D5** Wave 5 down (exhaustion); **AB** Correction: wave B bounce; **AC** Correction: wave C down; **BB** Counter-rally: wave B dip; **BC** Counter-rally: wave C up.
 
@@ -25,20 +25,20 @@ Wave codes: **U2** Wave 2 pullback in a new uptrend; **U3** Wave 3 up; **U4** Wa
 
 | Horizon | Out-of-sample IC | All inputs | Without wave states | Daily-AI inputs only | PBO | Top-10 after costs | Average share | Max drawdown | Deflated Sharpe |
 |---|---|---|---|---|---|---|---|---|---|
-| 20 sessions | 0.0852 (conviction 0.0868) | 0.0788 | 0.0771 | 0.0731 | 0.397 | 25.2%/yr | 18.9%/yr | -45.8% | 0.705 |
-| 60 sessions | 0.0837 (conviction 0.1047) | 0.0862 | 0.098 | 0.0888 | 0.54 | 17.8%/yr | 20.3%/yr | -40.8% | 0.287 |
-| 120 sessions | 0.068 (conviction 0.0705) | 0.0652 | 0.0764 | 0.0523 | 0.562 | 27.6%/yr | 24.1%/yr | -29.5% | 0.5 |
+| 20 sessions | 0.0859 (conviction 0.0855) | 0.079 | 0.0777 | 0.073 | 0.3 | 23.8%/yr | 18.9%/yr | -45.6% | 0.629 |
+| 60 sessions | 0.08 (conviction 0.1033) | 0.0863 | 0.0982 | 0.0895 | 0.577 | 16.9%/yr | 20.3%/yr | -39.6% | 0.251 |
+| 120 sessions | 0.0687 (conviction 0.0693) | 0.0661 | 0.0751 | 0.0526 | 0.529 | 26.6%/yr | 24.1%/yr | -29.6% | 0.442 |
 
-Final models: 20 sessions: lgb {'lr': 0.08, 'leaves': 7, 'leaf_n': 200, 'iters': 250} on all inputs; 60 sessions: lgb {'lr': 0.08, 'leaves': 7, 'leaf_n': 800, 'iters': 250} on all inputs; 120 sessions: lgb {'lr': 0.08, 'leaves': 7, 'leaf_n': 800, 'iters': 250} on all inputs.
+Final models: 20 sessions: lgb {'lr': 0.08, 'leaves': 7, 'leaf_n': 200, 'iters': 250} on all inputs; 60 sessions: lgb {'lr': 0.03, 'leaves': 31, 'leaf_n': 200, 'iters': 250} on all inputs; 120 sessions: lgb {'lr': 0.08, 'leaves': 7, 'leaf_n': 800, 'iters': 250} on all inputs.
 
 
 ### Risk controls on the conviction top 10
 
 | Horizon | No stop | 2.5 ATR stop | Wave-invalidation stop | Breadth filter (cash when < 50% above 50-day) |
 |---|---|---|---|---|
-| 20 sessions | 25.2%/yr, dd -45.8% | 16.3%/yr, dd -53.6% | 15.7%/yr, dd -55.1% | 22.2%/yr, dd -40.2% |
-| 60 sessions | 17.8%/yr, dd -40.8% | 19.2%/yr, dd -27.2% | 18.3%/yr, dd -28.7% | 12.5%/yr, dd -27.7% |
-| 120 sessions | 27.6%/yr, dd -29.5% | 20.5%/yr, dd -25.1% | 19.2%/yr, dd -28.7% | 18.4%/yr, dd 0.0% |
+| 20 sessions | 23.8%/yr, dd -45.6% | 15.8%/yr, dd -54.5% | 15.3%/yr, dd -55.7% | 21.0%/yr, dd -40.0% |
+| 60 sessions | 16.9%/yr, dd -39.6% | 17.5%/yr, dd -25.8% | 16.8%/yr, dd -27.3% | 12.3%/yr, dd -27.4% |
+| 120 sessions | 26.6%/yr, dd -29.6% | 19.4%/yr, dd -26.0% | 18.2%/yr, dd -29.3% | 18.3%/yr, dd 0.0% |
 
 IC = average daily rank correlation with the return vs the average share (0 = no skill). PBO = probability that the best setting in-sample is below median out of sample (under 0.5 is good). Deflated Sharpe = probability the portfolio's edge over the average share is real after accounting for every setting tried (above 0.95 is convincing).
 
