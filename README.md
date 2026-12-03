@@ -77,7 +77,9 @@ The site has eight views (tabs at the top; each has its own URL, e.g. `#v=stock&
 | **Market breadth** | the original breadth chart described below |
 | **How it decides** | the evidence: how the AI and 15 well-known methods have ranked NEPSE stocks out of sample, a trading check after costs, every setup's measured record, and the live record of past suggestions |
 
-The watchlist (☆) and "since your last visit" live in your browser only (`localStorage`).
+**Chart tools.** The Stock and Market breadth charts have a TradingView-style tool strip: **Reset** (zoom, scroll and price scale back to the default; also double-click the chart or press R), zoom in/out, **Latest** (also the » button that appears once you scroll back in time), candles / OHLC bars / line (Stock), log scale, **horizontal lines** and **trend lines** (the trend line shows the % change and the number of bars between its two points; points snap to the bar's open/high/low/close), undo / clear, a PNG snapshot and full screen. While the pointer is over a chart: + / − zoom, ← / → pan, End latest, L log, H / T draw, Ctrl+Z undo, F full screen, Esc cancel or leave. Lines are kept per stock and timeframe in your browser.
+
+The watchlist (☆), "since your last visit" and your chart lines live in your browser only (`localStorage`).
 
 ### Stock analysis and the AI score
 

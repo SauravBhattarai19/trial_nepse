@@ -177,7 +177,7 @@
           </div>
           <div class="seg" id="st-range" role="group" aria-label="Range"></div>
         </div>
-        <div class="st-pane"><div class="legend" id="st-lg1"></div><div class="chart" id="st-c1"></div></div>
+        <div class="st-pane st-main"><div class="legend" id="st-lg1"></div><div class="chart" id="st-c1"></div></div>
         <div class="st-lower-bar">
           <div class="seg" id="st-lower" role="group" aria-label="Lower pane">
             <button type="button" data-l="vol">Turnover</button><button type="button" data-l="rsi">RSI</button>
@@ -283,7 +283,7 @@
       <div class="pane pane-hist"><div class="legend" id="lg-hist"></div><div class="chart" id="c-hist"></div></div>
       <div class="status" id="status" hidden></div>
     </main>
-    <p class="hint">Scroll or pinch to zoom · drag to pan · double-click the price axis to reset. ▲▼ on the AD line mark the crossover chosen below.</p>
+    <p class="hint">Scroll or pinch to zoom · drag to pan · <b>Reset</b> (or double-click, or R) puts it back · drag the price axis to stretch it. ▲▼ on the AD line mark the crossover chosen below.</p>
 
     <section class="sectors" id="sectors" aria-labelledby="sec-h">
       <div class="sec-head">
@@ -422,6 +422,7 @@
   <div class="tip" id="tip" role="tooltip" hidden></div>
 
   <script src="vendor/lightweight-charts.standalone.production.js"></script>
+  <script src="charttools.js"></script>
   <script src="app.js"></script>
   <script src="screener.js"></script>
 </body>

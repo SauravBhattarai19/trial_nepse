@@ -24,6 +24,7 @@
   const state = {
     view: "home", sym: null, mapWin: "ch1", sort: { k: "ai", d: -1 }, filters: new Set(), fq: "", fsec: "",
     lower: "vol", tf: "D", range: { D: 250, W: 156, M: 9999 }, over: { ma: true, st: true, bb: false, ev: true, sr: true, ew: true },
+    ctype: "candle",
   };
   // range buttons and moving averages per chart timeframe
   const RANGES = { D: [[63, "3M"], [126, "6M"], [250, "1Y"], [500, "2Y"]], W: [[52, "1Y"], [156, "3Y"], [260, "5Y"], [520, "10Y"]], M: [[60, "5Y"], [120, "10Y"], [240, "20Y"], [9999, "All"]] };
@@ -37,6 +38,7 @@
     set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) { /* private mode */ } },
   };
   const watch = new Set(store.get("nepse-watch", []));
+  state.ctype = store.get("nepse-ctype", "candle");
   function toggleWatch(sym) {
     if (watch.has(sym)) watch.delete(sym); else watch.add(sym);
     store.set("nepse-watch", [...watch]);
@@ -540,6 +542,8 @@
       ewo: c2.addHistogramSeries(Object.assign({ priceLineVisible: false, lastValueVisible: true }, pf(2))),
       ewa: line(c1, t.muted, 1.5, LC.LineStyle.Dashed),
       ewp: line(c1, t.accent, 2),
+      bars: c1.addBarSeries({ upColor: t.up, downColor: t.down, thinBars: false, visible: false, priceLineVisible: true, priceLineColor: t.muted }),
+      cline: c1.addLineSeries({ color: t.ink, lineWidth: 2, visible: false, priceLineVisible: true, priceLineColor: t.muted }),
     };
     const pl = (sr, price, title) => sr.createPriceLine({ price, color: t.muted, lineWidth: 1, lineStyle: LC.LineStyle.Dashed, axisLabelVisible: false, title });
     pl(s.rsi, 70, "70"); pl(s.rsi, 30, "30"); pl(s.ai, 50, "50"); pl(s.rel, 100, "");
@@ -554,7 +558,18 @@
       if (r) c1.timeScale().setVisibleLogicalRange(r);
     });
     ro.observe($("v-stock"));
-    sc = { c1, c2, s, srLines: [], ewLines: [], doc: null, detail: null, ro };
+    sc = { c1, c2, s, srLines: [], ewLines: [], lineHost: null, doc: null, detail: null, ro };
+    const p1 = $("st-c1").parentNode;
+    sc.tools = window.ChartTools && ChartTools.attach({
+      host: p1.closest(".chart-card"), before: p1, float: p1,
+      panes: [{ chart: c1, el: $("st-c1") }, { chart: c2, el: $("st-c2") }],
+      main: mainSeries,
+      times: () => (sc && sc.doc ? sc.doc.d : []),
+      reset: () => { if (sc && sc.doc) setRange(state.range[sc.doc.tf]); },
+      key: () => (sc && sc.doc ? `nepse-draw:${sc.doc.s}:${sc.doc.tf}` : null),
+      title: () => (sc && sc.doc ? `${sc.doc.s} ${TF_WORD[sc.doc.tf]} ${sc.doc.d[sc.doc.d.length - 1]}` : "chart"),
+      types: { list: [["candle", "Candles"], ["bar", "Bars"], ["line", "Line"]], get: () => state.ctype, set: setChartType },
+    });
     const onMove = (src) => (p) => {
       const i = p && p.logical != null && p.time !== undefined ? Math.round(p.logical) : null;
       stockLegend(i);
@@ -563,11 +578,22 @@
       const other = src === c1 ? c2 : c1;
       if (i == null || !sc.doc || i < 0 || i >= sc.doc.d.length) other.clearCrosshairPosition();
       else if (src === c1) { const [sr, v] = lowerAnchor(i); if (v == null) other.clearCrosshairPosition(); else other.setCrosshairPosition(v, sc.doc.d[i], sr); }
-      else other.setCrosshairPosition(sc.doc.c[i], sc.doc.d[i], s.candles);
+      else other.setCrosshairPosition(sc.doc.c[i], sc.doc.d[i], mainSeries());
       sync = false;
     };
     c1.subscribeCrosshairMove(onMove(c1));
     c2.subscribeCrosshairMove(onMove(c2));
+  }
+  // the price series on show: candles, OHLC bars or a close line (markers and lines follow it)
+  const CTYPE = { candle: "candles", bar: "bars", line: "cline" };
+  function mainSeries() { return sc ? sc.s[CTYPE[state.ctype] || "candles"] : null; }
+  function setChartType(ty) {
+    state.ctype = CTYPE[ty] ? ty : "candle";
+    store.set("nepse-ctype", state.ctype);
+    if (!sc) return;
+    for (const [k, v] of Object.entries(CTYPE)) sc.s[v].applyOptions({ visible: k === state.ctype });
+    applyOverlays();
+    if (sc.tools) sc.tools.redraw();
   }
   function lowerAnchor(i) {
     const d = sc.doc, s = sc.s;
@@ -576,7 +602,12 @@
   const ld = (d, arr) => d.d.map((time, i) => (fin(arr[i]) ? { time, value: arr[i] } : { time }));
   function setStockData(d) {
     const t = theme(), s = sc.s;
-    s.candles.setData(d.d.map((time, i) => ({ time, open: d.o[i], high: d.h[i], low: d.l[i], close: d.c[i] })));
+    if (sc.tools) sc.tools.unload();
+    const ohlc = d.d.map((time, i) => ({ time, open: d.o[i], high: d.h[i], low: d.l[i], close: d.c[i] }));
+    s.candles.setData(ohlc);
+    s.bars.setData(ohlc);
+    s.cline.setData(d.d.map((time, i) => ({ time, value: d.c[i] })));
+    for (const [k, v] of Object.entries(CTYPE)) s[v].applyOptions({ visible: k === state.ctype });
     s.m20.setData(ld(d, d.m20)); s.m50.setData(ld(d, d.m50)); s.m200.setData(ld(d, d.m200));
     s.stu.setData(ld(d, d.st.map((v, i) => (d.sd[i] === 1 ? v : null))));
     s.std.setData(ld(d, d.st.map((v, i) => (d.sd[i] === -1 ? v : null))));
@@ -597,10 +628,11 @@
     if (d.tf !== "D" && ["ai", "rel"].includes(state.lower)) state.lower = "vol";
     applyOverlays();
     setLower(state.lower);
+    if (sc.tools) sc.tools.load();
   }
   function applyOverlays() {
     if (!sc || !sc.doc) return;
-    const o = state.over, s = sc.s, d = sc.doc, t = theme();
+    const o = state.over, s = sc.s, d = sc.doc, t = theme(), m = mainSeries();
     for (const k of ["m20", "m50", "m200"]) s[k].applyOptions({ visible: o.ma });
     s.stu.applyOptions({ visible: o.st }); s.std.applyOptions({ visible: o.st });
     s.bbu.applyOptions({ visible: o.bb }); s.bbl.applyOptions({ visible: o.bb });
@@ -622,18 +654,18 @@
       });
       marks.sort((a, b) => (a.time < b.time ? -1 : a.time > b.time ? 1 : 0));
     }
-    s.candles.setMarkers(marks);
-    for (const l of sc.ewLines) s.candles.removePriceLine(l);
-    sc.ewLines = [];
+    for (const v of Object.values(CTYPE)) s[v].setMarkers(v === CTYPE[state.ctype] ? marks : []);
+    const host = sc.lineHost || s.candles;
+    for (const l of sc.ewLines.concat(sc.srLines)) host.removePriceLine(l);
+    sc.ewLines = []; sc.srLines = [];
+    sc.lineHost = m;
     if (o.ew && cnt) {
-      (cnt.targets || []).slice(0, 2).forEach((p, k) => sc.ewLines.push(s.candles.createPriceLine({ price: p, color: t.accent, lineWidth: 1, lineStyle: LC.LineStyle.Dotted, axisLabelVisible: true, title: k ? "" : "wave target" })));
-      if (fin(cnt.invalid)) sc.ewLines.push(s.candles.createPriceLine({ price: cnt.invalid, color: t.warn || t.down, lineWidth: 1, lineStyle: LC.LineStyle.Dotted, axisLabelVisible: true, title: "invalidation" }));
+      (cnt.targets || []).slice(0, 2).forEach((p, k) => sc.ewLines.push(m.createPriceLine({ price: p, color: t.accent, lineWidth: 1, lineStyle: LC.LineStyle.Dotted, axisLabelVisible: true, title: k ? "" : "wave target" })));
+      if (fin(cnt.invalid)) sc.ewLines.push(m.createPriceLine({ price: cnt.invalid, color: t.warn || t.down, lineWidth: 1, lineStyle: LC.LineStyle.Dotted, axisLabelVisible: true, title: "invalidation" }));
     }
-    for (const l of sc.srLines) s.candles.removePriceLine(l);
-    sc.srLines = [];
     if (o.sr) {
-      for (const x of d.res) sc.srLines.push(s.candles.createPriceLine({ price: x.p, color: t.down, lineWidth: 1, lineStyle: LC.LineStyle.Dashed, axisLabelVisible: true, title: `R ×${x.n}` }));
-      for (const x of d.sup) sc.srLines.push(s.candles.createPriceLine({ price: x.p, color: t.up, lineWidth: 1, lineStyle: LC.LineStyle.Dashed, axisLabelVisible: true, title: `S ×${x.n}` }));
+      for (const x of d.res) sc.srLines.push(m.createPriceLine({ price: x.p, color: t.down, lineWidth: 1, lineStyle: LC.LineStyle.Dashed, axisLabelVisible: true, title: `R ×${x.n}` }));
+      for (const x of d.sup) sc.srLines.push(m.createPriceLine({ price: x.p, color: t.up, lineWidth: 1, lineStyle: LC.LineStyle.Dashed, axisLabelVisible: true, title: `S ×${x.n}` }));
     }
   }
   function setLower(mode) {
@@ -663,6 +695,7 @@
     sc.c1.priceScale("right").applyOptions({ mode: sc.doc.tf === "M" ? LC.PriceScaleMode.Logarithmic : LC.PriceScaleMode.Normal });
     setStockData(sc.doc);
     setRange(state.range[sc.doc.tf]);
+    if (sc.tools) sc.tools.sync();
     renderEW(bySym[sc.detail.s], sc.detail);
   }
   function stockLegend(i) {
@@ -707,6 +740,7 @@
     sc.c1.priceScale("right").applyOptions({ mode: sc.doc.tf === "M" ? LC.PriceScaleMode.Logarithmic : LC.PriceScaleMode.Normal });
     setStockData(sc.doc);
     setRange(state.range[sc.doc.tf]);
+    if (sc.tools) sc.tools.sync();
     renderStockHead(st, d);
     renderStockSide(st, d);
     renderEW(st, d);
@@ -1319,7 +1353,7 @@
     window.addEventListener("resize", () => { clearTimeout(rz); rz = setTimeout(() => { if (state.view === "today") renderMap(); if (state.view === "sectors") renderSectors(); }, 150); });
     const mq = window.matchMedia("(prefers-color-scheme: dark)");
     mq.addEventListener("change", () => {
-      if (sc) { sc.ro.disconnect(); sc.c1.remove(); sc.c2.remove(); sc = null; }
+      if (sc) { if (sc.tools) sc.tools.destroy(); sc.ro.disconnect(); sc.c1.remove(); sc.c2.remove(); sc = null; }
       if (portChart) { portChart.remove(); portChart = null; }
       renderToday();
       if (state.view === "home") renderHome();

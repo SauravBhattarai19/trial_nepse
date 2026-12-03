@@ -869,3 +869,38 @@ a:focus-visible, button:focus-visible, [tabindex]:focus-visible, select:focus-vi
   .hm-steps { flex-direction: column; }
   .hm-head { font-size: 15.5px; }
 }
+
+/* ---------------------------------------------------------------- chart tools (charttools.js) */
+.ct-bar { display: flex; align-items: center; gap: 2px; padding: 4px 8px; border-bottom: 1px solid var(--border); background: var(--surface); overflow-x: auto; scrollbar-width: none; white-space: nowrap; }
+.ct-bar::-webkit-scrollbar { display: none; }
+.ct-b { display: inline-flex; align-items: center; gap: 5px; flex: none; height: 30px; padding: 0 7px; border: 1px solid transparent; border-radius: 6px; background: none; color: var(--ink-2, var(--ink)); font: inherit; font-size: 12px; cursor: pointer; }
+.ct-b:hover:not(:disabled) { background: var(--chip-on); color: var(--ink); }
+.ct-b[aria-pressed="true"] { background: var(--chip-on); color: var(--ink); border-color: var(--accent); }
+.ct-b:disabled { opacity: .35; cursor: default; }
+.ct-b:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.ct-b svg { flex: none; }
+.ct-b .ct-l { display: none; }
+.ct-b.ct-keep .ct-l, .ct-b.ct-lab .ct-l { display: inline; }
+.ct-b.ct-keep { font-weight: 600; color: var(--ink); border-color: var(--border); }
+.ct-sep { flex: none; width: 1px; height: 18px; margin: 0 5px; background: var(--border); }
+.ct-msg { margin-left: auto; padding-left: 10px; font-size: 12px; color: var(--accent); }
+.ct-bar + .pane { border-top: 0; }
+.ct-float { position: absolute; right: 84px; bottom: 10px; z-index: 4; display: grid; place-items: center; width: 30px; height: 30px; padding: 0; border-radius: 50%; border: 1px solid var(--border); background: var(--surface); color: var(--ink); cursor: pointer; box-shadow: 0 2px 8px rgba(0, 0, 0, .15); }
+.ct-float:hover { border-color: var(--accent); }
+.ct-float[hidden] { display: none; }
+.st-pane .ct-float { right: 78px; }
+.ct-drawing .chart canvas { cursor: crosshair !important; }
+/* full screen: the card covers the window, the price pane takes the spare height */
+html.ct-noscroll, html.ct-noscroll body { overflow: hidden; }
+.ct-max { position: fixed !important; inset: 0; z-index: 40; margin: 0 !important; max-width: none !important; border-radius: 0 !important; border: 0 !important; display: flex !important; flex-direction: column; background: var(--surface); overflow: hidden; }
+.ct-max > * { flex: none; }
+.ct-max > .st-main, .ct-max > .pane-price { flex: 1 1 0; min-height: 0; display: flex; flex-direction: column; }
+.ct-max > .st-main > .chart, .ct-max > .pane-price > .chart { flex: 1 1 0; height: auto !important; min-height: 0; overflow: hidden; }
+.ct-max #st-c2 { height: 24vh; }
+.ct-max .pane-ad .chart { height: 20vh; }
+.ct-max .pane-hist .chart { height: 18vh; }
+@media (max-width: 600px) {
+  .ct-b.ct-lab .ct-l { display: none; }
+  .ct-b { padding: 0 6px; }
+  .ct-float { right: 74px; }
+}

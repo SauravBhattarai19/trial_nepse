@@ -47,7 +47,7 @@
   let price = null;         // {o, h, l, c, t, prev, label, kind, maCache}
   let typeOf = {};          // symbol -> type
   const companyCache = new Map();
-  let charts, series, flowMid;
+  let charts, series, flowMid, tools;
 
   // ---------- state <-> URL hash ----------
   function readHash() {
@@ -434,6 +434,17 @@
     flowMid = [mid(series.flow, 50), mid(series.above50, 50), mid(series.rs, 100)];
     charts.price.priceScale("vol").applyOptions({ scaleMargins: { top: 0.82, bottom: 0 } });
     charts.hist.priceScale("right").applyOptions({ scaleMargins: { top: 0.18, bottom: 0.04 } });
+    // reset / zoom / latest / log / lines / snapshot / full screen strip (charttools.js)
+    tools = window.ChartTools && ChartTools.attach({
+      host: $("panes"), before: $("panes").firstElementChild, float: $("c-price").parentNode,
+      panes: ["price", "ad", "hist"].map((n) => ({ chart: charts[n], el: $("c-" + n) })),
+      main: () => series.candles,
+      times: () => dates,
+      reset: applyRange,
+      scales: ["right", "vol"],
+      key: () => "nepse-draw:market:" + state.symbol,
+      title: () => `${state.symbol} breadth ${dates[dates.length - 1] || ""}`,
+    });
 
     const all = Object.values(charts);
     // keep the three time axes in lockstep
@@ -511,11 +522,13 @@
 
   function setPriceData() {
     const p = price;
+    if (tools) tools.unload();
     series.candles.setData(dates.map((time, i) =>
       p.c[i] == null || p.o[i] == null || p.h[i] == null || p.l[i] == null
         ? { time }
         : { time, open: p.o[i], high: Math.max(p.h[i], p.o[i], p.c[i]), low: Math.min(p.l[i], p.o[i], p.c[i]), close: p.c[i] }));
     series.volume.setData(lineData(p.t));
+    if (tools) tools.load();
   }
 
   function setBreadthData() {
