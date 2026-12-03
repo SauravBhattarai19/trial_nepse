@@ -1,6 +1,6 @@
 # Deep research report: data through 2026-12-02
 
-Generated 2026-12-03T01:32:02Z (full run, 28 model settings, 3 min on 8 workers). Everything below is measured walk-forward, without look-ahead: each number comes from data that was not used to make the decision it scores.
+Generated 2026-12-03T05:03:43Z (full run, 28 model settings, 3 min on 10 workers). Everything below is measured walk-forward, without look-ahead: each number comes from data that was not used to make the decision it scores.
 
 ## Today's list
 
