@@ -633,6 +633,7 @@ def main(write_log=False):
         "pick_liq_min": PICK_LIQ_MIN / 1e5,
         "tt_rules": TT_RULES,
         "ew": ew_payload(),
+        "home": home_payload(p),
     }
     data_dir = OUT_DIR / "data"
     (data_dir / "stocks").mkdir(parents=True, exist_ok=True)
@@ -664,6 +665,76 @@ def ew_payload():
             out["deep_date"] = deep.get("last_date")
         except (ValueError, OSError) as e:
             print(f"deep research file unreadable, Elliott evidence left out: {e}")
+    return out
+
+
+def home_payload(p):
+    """The home page: the deep research buy list (deep_research.py, run locally)
+    with its plain-language scorecard, plus how that list and every logged list
+    have done since, on today's data. Measured like the scorecard: bought at the
+    next open after the list's date, held `hz` sessions, against the average
+    share of the universe over the same sessions."""
+    if not DEEP_PATH.exists():
+        return None
+    try:
+        deep = json.loads(DEEP_PATH.read_text())
+    except (ValueError, OSError) as e:
+        print(f"deep research file unreadable, home page left out: {e}")
+        return None
+    sc = deep.get("home") or {}
+    hz, n = sc.get("hz", HORIZON), sc.get("n", 10)
+    axis = np.array(sorted(p.date.unique()))
+    O = p.pivot(index="date", columns="sym", values="o").reindex(axis)
+    C = p.pivot(index="date", columns="sym", values="c").reindex(axis).ffill()
+    U = p[p.uni].pivot(index="date", columns="sym", values="c").reindex(index=axis, columns=C.columns).notna()
+
+    def window(d, syms):
+        i = int(np.searchsorted(axis, np.datetime64(d)))
+        if i >= len(axis) or axis[i] != np.datetime64(d):
+            return None
+        if i + 1 >= len(axis):
+            return {"sessions": 0, "done": False, "ret": pd.Series(np.nan, index=syms), "buy": pd.Series(np.nan, index=syms), "mkt": np.nan}
+        j = min(i + hz, len(axis) - 1)
+        ret = C.iloc[j] / O.iloc[i + 1] - 1
+        return {"sessions": j - i, "done": i + hz <= len(axis) - 1, "ret": ret.reindex(syms), "buy": O.iloc[i + 1].reindex(syms),
+                "mkt": ret[U.iloc[i] & ret.notna()].mean()}
+
+    picks = (deep.get("picks") or [])[:n]
+    w = window(deep["last_date"], [x["s"] for x in picks]) or {"sessions": None, "ret": pd.Series(dtype=float), "buy": pd.Series(dtype=float), "mkt": np.nan}
+    rets, buys = w["ret"], w["buy"]
+    out = {
+        "list_date": deep["last_date"], "generated_at": deep.get("generated_at"), "hz": hz, "sessions": w["sessions"],
+        "trained_through": (deep.get("trained_through") or {}).get(str(hz)),
+        "picks": [{"s": x["s"], "sec": x["sec"], "c": x["c"], "conv": x["conv"], "buy": r(buys.get(x["s"], np.nan)),
+                   "ret": r(rets.get(x["s"], np.nan) * 100, 2)} for x in picks],
+        "avg": r(rets.mean() * 100, 2) if rets.notna().any() else None,
+        "mkt": r(w["mkt"] * 100, 2) if np.isfinite(w["mkt"]) else None,
+        "weak": [{"s": x["s"], "sec": x["sec"], "conv": x["conv"]} for x in [y for y in deep.get("all", []) if y.get("liq")][-5:][::-1]],
+        "score": sc or None,
+    }
+    log_path = DEEP_PATH.parent / "deep-picks-log.csv"
+    if log_path.exists():
+        lg = pd.read_csv(log_path)
+        lg = lg[lg["rank"] <= n]
+        rows = []
+        for d, g in lg.groupby("date"):
+            x = window(d, list(g.symbol))
+            if x is None:
+                continue
+            for s, v in x["ret"].items():
+                rows.append((d, s, v, x["mkt"], x["done"], x["sessions"]))
+        df = pd.DataFrame(rows, columns=["date", "sym", "ret", "mkt", "done", "sessions"])
+        done = df[df.done & df.ret.notna()]
+        cost = sc.get("cost", COST_ROUND_TRIP * 100) / 100
+        out["log"] = {
+            "since": str(lg.date.min()) if len(lg) else None, "lists": int(lg.date.nunique()),
+            "done_lists": int(done.date.nunique()), "picks": int(len(done)),
+            "up": r((done.ret > cost).mean() * 100, 0) if len(done) else None,
+            "beat": r((done.ret > done.mkt).mean() * 100, 0) if len(done) else None,
+            "avg": r((done.ret.mean() - cost) * 100, 2) if len(done) else None,
+            "mkt": r(done.groupby("date").mkt.first().mean() * 100, 2) if len(done) else None,
+            "next_due": int(hz - df.sessions.max()) if len(df) and not len(done) else None,
+        }
     return out
 
 

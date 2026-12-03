@@ -9,7 +9,8 @@ fits a few hundred models). It writes small files that the site shows:
     python scripts/deep_research.py --log              # also upsert today's list into the forward-test log
 
 Writes
-  data/deep/deep-latest.json   the buy list with trade plans, every share's
+  data/deep/deep-latest.json   the buy list with trade plans, its plain-language
+                               scorecard (the site's Home page), every share's
                                multi-timeframe wave counts, and the evidence
                                (copied into the site by build_site.py)
   data/deep/REPORT.md          the same evidence as a readable report
@@ -51,6 +52,11 @@ What it does, and why each step is there
      most 2 per sector), each with its wave counts on all three timeframes,
      an entry, a stop (the nearest bullish wave invalidation, else 2.5 ATR)
      and a target (the nearest wave target, else 2x the risk).
+  6. Scorecard: exactly that list rule (pick_rule), run on every day since
+     2020 with the out-of-sample conviction, in plain terms: how many picks
+     in 100 rose and beat the average share (vs a random share), what
+     1 lakh became, years and months ahead, worst fall, and how sure we can
+     be (deflated Sharpe).
 
 Nothing here is advice: it is a measured description of how NEPSE prices
 behaved. Re-run it at least weekly (Saturday, when the market is closed) so
@@ -76,7 +82,7 @@ import pandas as pd
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import elliott as E  # noqa: E402
 from build_screener import (  # noqa: E402
-    FEATURES, PICK_LIQ_MIN, STUDY_FROM, SPLIT, FIRST_TEST_YEAR, build_panel, daily_ic, r, rlist,
+    FEATURES, STUDY_FROM, SPLIT, FIRST_TEST_YEAR, build_panel, daily_ic, r, rlist,
 )
 from stock_features import rsi, weinstein_stage  # noqa: E402
 
@@ -87,7 +93,14 @@ OUT = ROOT / "data" / "deep"
 SIGNAL_LOG = ROOT / "data" / "signal-log.csv"
 HORIZONS = (20, 60, 120)
 COST = 0.01                       # round trip, as in build_screener
-N_PICKS, MAX_PER_SECTOR = 12, 2
+# The buy list (the site's Home page): the LIST_N highest-conviction shares with at
+# least LIST_LIQ_MIN of median daily turnover, at most LIST_PER_SECTOR per sector,
+# held LIST_HOLD sessions. Chosen in Dec 2026 from the rules in rule_grid() on their
+# RULE_CHOSEN_ON results only (2020-22); 2023 on is its out-of-sample check. The
+# scorecard tests exactly this rule, so change it here and nowhere else.
+LIST_N, LIST_PER_SECTOR, LIST_LIQ_MIN, LIST_HOLD = 10, 2, 5e5, 60
+RULE_CHOSEN_ON = ("2020-01-01", "2023-01-01")
+INDEX_PATH = ROOT / "data" / "nepse-index.csv"
 TRADE_HOLD = {"D": 60, "W": 120, "M": 250}     # time barrier, sessions
 TRADE_MIN_SCORE = 0.5
 TF_NAME = {"D": "daily", "W": "weekly", "M": "monthly"}
@@ -613,6 +626,178 @@ def portfolio_variants(q, per_stock, score, hz, n=10, cost=COST):
     return out
 
 
+def pick_rule(g, col, n=None, liq=None, cap=None):
+    """The buy list's rule, used for today's list, the scorecard and the rule
+    grid alike: per date, the n highest by col among shares with at least liq
+    of median daily turnover, at most cap per sector (0 = no cap)."""
+    n = LIST_N if n is None else n
+    liq = LIST_LIQ_MIN if liq is None else liq
+    cap = LIST_PER_SECTOR if cap is None else cap
+    g = g[g.liq20 >= liq] if liq else g
+    g = g.sort_values(["date", col], ascending=[True, False], kind="mergesort")
+    if cap:
+        g = g[g.groupby(["date", "sector"]).cumcount() < cap]
+    return g[g.groupby("date").cumcount() < n]
+
+
+def rule_portfolio(by, dates, fwd, mkt, hz, phase, lo=None, hi=None, cost=COST):
+    """Switch to the list every hz sessions from dates[phase]; equal weight,
+    bought at the next open, cost on the part that changes. by: date -> list."""
+    prev, rows = set(), []
+    for d in dates[phase::hz]:
+        if d not in by or (lo is not None and d < lo) or (hi is not None and d >= hi):
+            continue
+        top = by[d]
+        cur = set(top.sym)
+        turn = 1.0 if not prev else 1 - len(cur & prev) / max(1, len(cur))
+        prev = cur
+        rows.append((d, top[fwd].mean() - turn * cost, mkt[d]))
+    return pd.DataFrame(rows, columns=["d", "top", "mkt"])
+
+
+def _cagr(x, hz):
+    years = len(x) * hz / 240
+    return (float((1 + x).prod()) ** (1 / years) - 1) * 100 if years > 0 else np.nan
+
+
+def _typical(res, hz):
+    """[list %/yr, average share %/yr, edge, start days ahead, start days] for
+    the start day with the median edge (so the three numbers belong together)."""
+    pairs = sorted((_cagr(x.top, hz), _cagr(x.mkt, hz)) for x in res if len(x) >= 2)
+    if not pairs:
+        return [None, None, None, 0, 0]
+    pairs.sort(key=lambda z: z[0] - z[1])
+    top, mk = pairs[len(pairs) // 2]
+    return [r(top, 1), r(mk, 1), r(top - mk, 1), int(sum(1 for a, m in pairs if a > m)), len(pairs)]
+
+
+def rule_grid(q, cost=COST):
+    """Every list rule tried (hold, score, liquidity floor, sector cap, size),
+    each scored over several start days in 2020-22 (where the rule was chosen)
+    and 2023 on (its out-of-sample check)."""
+    lo, hi = np.datetime64(RULE_CHOSEN_ON[0]), np.datetime64(RULE_CHOSEN_ON[1])
+    out = []
+    for hz in (20, 60):
+        fwd = f"fwd{hz}"
+        s = q[q.uni & q.conv.notna() & q[fwd].notna()]
+        mkt = s.groupby("date")[fwd].mean()
+        dates = np.array(sorted(s.date.unique()))
+        for col, liq, cap, n in itertools.product(["conv", f"s{hz}"], [0, 5e5, 25e5], [0, 2], [10, 30]):
+            L = pick_rule(s, col, n, liq, cap)
+            by = dict(tuple(L.groupby("date")))
+            rec = {"hz": hz, "score": "conviction" if col == "conv" else f"{hz}-session model", "liq": liq / 1e5, "cap": cap, "n": n,
+                   "beat": r((L[fwd] > L.date.map(mkt)).mean() * 100, 1),
+                   "chosen": bool(hz == LIST_HOLD and col == "conv" and liq == LIST_LIQ_MIN and cap == LIST_PER_SECTOR and n == LIST_N)}
+            for tag, a, b in (("all", None, None), ("h1", lo, hi), ("h2", hi, None)):
+                res = [rule_portfolio(by, dates, fwd, mkt, hz, k, a, b, cost) for k in range(0, hz, hz // 5)]
+                rec[tag] = _typical(res, hz)
+            out.append(rec)
+    return out
+
+
+def scorecard(q, score, trial_sr, n_trials, grid=None, hz=None, cost=COST):
+    """The home page's accuracy numbers, in plain terms, for exactly the list
+    the site shows (pick_rule on the out-of-sample conviction score), bought at
+    the next open and held hz sessions.
+
+    Per pick (every trading day's list since 2020, so no lucky start day):
+    how often it rose by more than the round-trip cost, how often it beat the
+    average share over the same sessions, the average return; the same for a
+    share picked at random from the universe. Per holding period (a portfolio
+    that switches to the new list every hz sessions, paying cost on what
+    changes), from every possible start day; the typical (median) start day
+    gives the curve: growth of 1 lakh, periods and calendar years ahead of the
+    average share, worst period, worst fall from a peak; plus the deflated
+    Sharpe ratio of the edge given every model setting and list rule tried,
+    and the 2020-22 (rule chosen) / 2023-on (out of sample) split.
+    Calibration: by conviction decile, how often a share beat the average."""
+    hz = hz or LIST_HOLD
+    fwd = f"fwd{hz}"
+    s = q.assign(_s=score)
+    s = s[s.uni & s._s.notna() & s[fwd].notna()].copy()
+    if s.empty:
+        return None
+    mkt = s.groupby("date")[fwd].mean()
+    s = s.assign(_mkt=s.date.map(mkt))
+    dates = np.array(sorted(s.date.unique()))
+    picks = pick_rule(s, "_s")
+    by = dict(tuple(picks.groupby("date")))
+    rand = s[s.date.isin(list(by))]
+    by_day = rand.groupby("date")
+    per_pick = {
+        "n": int(len(picks)), "days": int(len(by)),
+        "up": r((picks[fwd] > cost).mean() * 100, 1),
+        "beat": r((picks[fwd] > picks._mkt).mean() * 100, 1),
+        "avg": r((picks[fwd].mean() - cost) * 100, 2),
+        "median": r((picks[fwd].median() - cost) * 100, 2),
+        "rand_up": r(by_day[fwd].apply(lambda x: (x > cost).mean()).mean() * 100, 1),
+        "rand_beat": r((rand[fwd] > rand._mkt).groupby(rand.date).mean().mean() * 100, 1),
+        "mkt": r(by_day[fwd].mean().mean() * 100, 2),
+        "big_loss": r((picks[fwd] < -0.10).mean() * 100, 1),
+        "rand_big_loss": r(by_day[fwd].apply(lambda x: (x < -0.10).mean()).mean() * 100, 1),
+    }
+    per_year = 240 / hz
+    grow = lambda x: float((1 + x).prod())  # noqa: E731
+    dd = lambda x: float(((1 + x).cumprod() / (1 + x).cumprod().cummax() - 1).min() * 100)  # noqa: E731
+    # every possible start day; the median one (by edge over the average share) is the one shown
+    phases = [rule_portfolio(by, dates, fwd, mkt, hz, k, cost=cost) for k in range(hz)]
+    phases = [x for x in phases if len(x) >= 4]
+    edge = np.array([np.log(grow(x.top) / grow(x.mkt)) for x in phases])
+    b = phases[int(np.argsort(edge)[len(edge) // 2])]
+    years = len(b) / per_year
+    yr = b.assign(y=pd.to_datetime(b.d).dt.year).groupby("y")
+    yearly = [[int(y), r((grow(g.top) - 1) * 100, 1), r((grow(g.mkt) - 1) * 100, 1), int(len(g))] for y, g in yr]
+    full_years = [x for x in yearly if x[3] >= per_year * 0.75]
+    lo, hi = np.datetime64(RULE_CHOSEN_ON[0]), np.datetime64(RULE_CHOSEN_ON[1])
+    split = {}
+    for tag, a, z in (("chosen_on", lo, hi), ("after", hi, None)):
+        top, mk, _, ahead, n_st = _typical([rule_portfolio(by, dates, fwd, mkt, hz, k, a, z, cost) for k in range(hz)], hz)
+        split[tag] = {"from": str(a)[:10], "to": str(z)[:10] if z is not None else None,
+                      "top": top, "mkt": mk, "ahead": ahead, "starts": n_st}
+    n_rules = len(grid) if grid else 1
+    dsr, _ = deflated_sharpe(b.top - b.mkt, trial_sr, max(2, n_trials + n_rules - 1))
+    dec = np.minimum((s.groupby("date")._s.rank(pct=True) * 10).astype(int), 9)
+    cal = s.assign(dec=dec).groupby("dec").apply(lambda g: pd.Series({
+        "beat": (g[fwd] > g._mkt).mean() * 100, "up": (g[fwd] > cost).mean() * 100}))
+    axis = np.array(sorted(q.date.unique()))
+    ends = [axis[min(len(axis) - 1, int(np.searchsorted(axis, d)) + hz)] for d in b.d]
+    idx = None
+    if INDEX_PATH.exists():
+        ix = pd.read_csv(INDEX_PATH).drop_duplicates("published_date", keep="last")
+        ix = ix.set_index(pd.to_datetime(ix.published_date)).close.astype(float).sort_index()
+        a0, a1 = ix.asof(pd.Timestamp(b.d.iloc[0])), ix.asof(pd.Timestamp(ends[-1]))
+        if np.isfinite(a0) and np.isfinite(a1) and a0 > 0:
+            idx = r(a1 / a0, 2)
+    rank_h1 = None
+    if grid:
+        order = sorted(grid, key=lambda x: -(x["h1"][2] if x["h1"][2] is not None else -99))
+        rank_h1 = next((k for k, x in enumerate(order, 1) if x["chosen"]), None)
+    return {
+        "hz": hz, "n": LIST_N, "max_per_sector": LIST_PER_SECTOR, "liq_min": LIST_LIQ_MIN / 1e5, "cost": cost * 100,
+        "from": pd.Timestamp(dates[0]).strftime("%Y-%m-%d"), "to": pd.Timestamp(ends[-1]).strftime("%Y-%m-%d"),
+        "start": pd.Timestamp(b.d.iloc[0]).strftime("%Y-%m-%d"),
+        "last_list": pd.Timestamp(dates[-1]).strftime("%Y-%m-%d"),
+        "per_pick": per_pick,
+        "periods": {"n": int(len(b)), "beat": r((b.top > b.mkt).mean() * 100, 0), "up": r((b.top > 0).mean() * 100, 0),
+                    "worst": r(b.top.min() * 100, 1), "worst_mkt": r(b.mkt.min() * 100, 1),
+                    "best": r(b.top.max() * 100, 1), "avg": r(b.top.mean() * 100, 2), "avg_mkt": r(b.mkt.mean() * 100, 2)},
+        "growth": {"top": r(grow(b.top), 2), "mkt": r(grow(b.mkt), 2), "index": idx,
+                   "cagr": r(_cagr(b.top, hz), 1), "cagr_mkt": r(_cagr(b.mkt, hz), 1), "years": r(years, 1),
+                   "start_lo": r(min(grow(x.top) for x in phases), 2), "start_hi": r(max(grow(x.top) for x in phases), 2),
+                   "starts": len(phases), "starts_ahead": int((edge > 0).sum())},
+        "drawdown": {"top": r(dd(b.top), 1), "mkt": r(dd(b.mkt), 1)},
+        "years": yearly, "years_beat": sum(1 for x in full_years if x[1] > x[2]), "years_n": len(full_years),
+        "split": split, "rules_tried": n_rules, "rank_h1": rank_h1,
+        "dsr": r(dsr, 3),
+        "calibration": {"beat": rlist(cal.beat.reindex(range(10)).to_numpy(), 1), "up": rlist(cal.up.reindex(range(10)).to_numpy(), 1)},
+        # growth of 100: a point at each switch date, the last one when the final holding ended
+        "curve": {"d": [pd.Timestamp(x).strftime("%Y-%m-%d") for x in list(b.d) + [ends[-1]]],
+                  "top": rlist(np.r_[100, (1 + b.top).cumprod().to_numpy() * 100], 1),
+                  "mkt": rlist(np.r_[100, (1 + b.mkt).cumprod().to_numpy() * 100], 1)},
+        "grid": grid,
+    }
+
+
 # ---------------------------------------------------------------- 5. today's list
 def final_models(q, D, cfgs, best, jobs):
     """Refit each horizon's best setting on every labelled row; score the latest day."""
@@ -770,7 +955,7 @@ def main(args):
     ranks = [q.assign(x=chosen[h])[["date", "x"]].groupby("date").x.rank(pct=True) for h in HORIZONS]
     conv = pd.concat(ranks, axis=1).mean(axis=1)
     q["conv"] = conv
-    conv_ev = {}
+    conv_ev, trial_srs = {}, {}
     for hz in HORIZONS:
         ic = daily_ic(q[["date", "conv", f"ex{hz}"]], "conv", f"ex{hz}")
         s_q = q[q.uni & q.conv.notna() & q[f"ex{hz}"].notna()]
@@ -783,6 +968,7 @@ def main(args):
             bb, ss = portfolio(q, preds[(hz, *key)], hz)
             if len(bb) > 2:
                 trial_sr.append(bb.top.mean() / bb.top.std(ddof=1))
+        trial_srs[hz] = trial_sr
         dsr, sr = deflated_sharpe(b.top - b.mkt if len(b) else [], trial_sr, max(2, n_trials)) if len(b) else (None, None)
         st["dsr"] = r(dsr, 3)
         st["variants"] = portfolio_variants(q, per_stock, q.conv, hz)
@@ -794,20 +980,38 @@ def main(args):
         log(f"conviction h={hz}: IC {conv_ev[hz]['ic']}, top-10 {st.get('cagr')}%/yr after costs vs avg {st.get('mkt')}%, DSR {st.get('dsr')}")
         log("   risk controls: " + ", ".join(f"{k} {v['cagr']}%/yr (max dd {v['maxdd']}%)" for k, v in st["variants"].items()))
 
+    if args.dump:
+        # the out-of-sample scores, for your own research on list rules (not used by the site)
+        keep = ["date", "sym", "sector", "uni", "liq20", "liq_rank", "mkt_breadth50"] + [f"fwd{h}" for h in HORIZONS] + ["conv"]
+        q[keep].assign(**{f"s{h}": chosen[h] for h in HORIZONS}).to_pickle(args.dump)
+        Path(str(args.dump) + ".trials.json").write_text(json.dumps({"n_trials": n_trials, "sr": {str(h): v for h, v in trial_srs.items()}}, default=float))
+        log(f"wrote {args.dump}")
+
+    # the home page's plain-language scorecard: exactly the list rule shown, out of sample
+    for h in HORIZONS:
+        q[f"s{h}"] = chosen[h]
+    grid = rule_grid(q)
+    log(f"list rules: {len(grid)} tried")
+    home = scorecard(q, q.conv, trial_srs[LIST_HOLD], n_trials, grid)
+    if home:
+        pp, gr, sp = home["per_pick"], home["growth"], home["split"]
+        log(f"scorecard (hold {LIST_HOLD}): {pp['up']}% of picks rose > {COST * 100:.0f}% (random share {pp['rand_up']}%), "
+            f"{pp['beat']}% beat the average share (random {pp['rand_beat']}%); 1 lakh -> {gr['top']} lakh vs {gr['mkt']} "
+            f"({gr['cagr']}%/yr vs {gr['cagr_mkt']}%), {gr['starts_ahead']}/{gr['starts']} start days ahead; "
+            f"2020-22 {sp['chosen_on']['top']} vs {sp['chosen_on']['mkt']}, 2023- {sp['after']['top']} vs {sp['after']['mkt']}; "
+            f"rank in 2020-22 {home['rank_h1']}/{home['rules_tried']}; DSR {home['dsr']}")
+
     # today's list
     today, cut = final_models(q, D, cfgs, best, jobs)
     last = q.date.max()
     last_s = last.strftime("%Y-%m-%d")
-    cand = today[today.liq20 >= PICK_LIQ_MIN].sort_values("conv", ascending=False)
+    cand = pick_rule(today, "conv")
     analyses = {}
     for sym, f in per_stock.items():
         if sym in set(today.sym):
             analyses[sym] = E.analyze(f[["date", "o", "h", "l", "c", "amt"]])
-    picks, per = [], {}
+    picks = []
     for _, row in cand.iterrows():
-        if per.get(row.sector, 0) >= MAX_PER_SECTOR:
-            continue
-        per[row.sector] = per.get(row.sector, 0) + 1
         ew = analyses.get(row.sym, {})
         bull = sum(1 for tf in ("D", "W", "M") if (ew.get(tf) or {}).get("primary") and ew[tf]["primary"]["bias"] > 0)
         bear = sum(1 for tf in ("D", "W", "M") if (ew.get(tf) or {}).get("primary") and ew[tf]["primary"]["bias"] < 0)
@@ -815,8 +1019,6 @@ def main(args):
                       "h": {str(h): int(round(row[f"s{h}"] * 98 + 1)) for h in HORIZONS},
                       "ew": {tf: ew_brief(ew.get(tf)) for tf in ("D", "W", "M")}, "bull": bull, "bear": bear,
                       "plan": trade_plan(row, ew)})
-        if len(picks) == N_PICKS:
-            break
     # every scored share's conviction + wave states (the site's deep table)
     allrows = []
     for _, row in today.sort_values("conv", ascending=False).iterrows():
@@ -824,7 +1026,7 @@ def main(args):
         allrows.append({"s": row.sym, "sec": row.sector, "conv": int(round(row.conv * 98 + 1)),
                         "h": [int(round(row[f"s{h}"] * 98 + 1)) for h in HORIZONS],
                         "ew": [((ew.get(tf) or {}).get("primary") or {}).get("code") for tf in ("D", "W", "M")],
-                        "liq": bool(row.liq20 >= PICK_LIQ_MIN)})
+                        "liq": bool(row.liq20 >= LIST_LIQ_MIN)})
     log_path = OUT / "deep-picks-log.csv"
     OUT.mkdir(parents=True, exist_ok=True)
     if args.log:
@@ -846,7 +1048,7 @@ def main(args):
         "states": {c: {"label": v[0], "bias": v[1], "next": v[2]} for c, v in E.STATES.items()},
         "ew_evidence": ew_ev, "trade_evidence": tr_ev, "trade_rules": {"hold": TRADE_HOLD, "min_score": TRADE_MIN_SCORE, "cost": COST * 100},
         "methods": methods, "models": model_ev, "conviction": conv_ev, "halves": {"h1": f"{STUDY_FROM[:4]}–{int(SPLIT[:4]) - 1}", "h2": f"{SPLIT[:4]}–{last_s[:4]}"},
-        "live": live_record(q, log_path),
+        "live": live_record(q, log_path), "home": home,
     }
     (OUT / "deep-latest.json").write_text(json.dumps(payload, separators=(",", ":"), allow_nan=False, default=_json))
     (OUT / "REPORT.md").write_text(report(payload))
@@ -876,6 +1078,34 @@ def report(P):
     w(f"# Deep research report: data through {P['last_date']}\n")
     w(f"Generated {P['generated_at']} ({P['mode']} run, {P['n_settings']} model settings, {P['runtime_s'] // 60} min on {P['jobs']} workers). "
       "Everything below is measured walk-forward, without look-ahead: each number comes from data that was not used to make the decision it scores.\n")
+    hm = P.get("home")
+    if hm:
+        pp, g, mo, sp = hm["per_pick"], hm["growth"], hm["periods"], hm["split"]
+        w("## In plain words: how accurate is the list?\n")
+        w(f"The list rule (top {hm['n']} by conviction, at least {hm['liq_min']:g} lakh median daily turnover, at most {hm['max_per_sector']} per sector, "
+          f"held {hm['hz']} sessions), tested on every trading day from {hm['from']} to {hm['last_list']} ({pp['n']:,} picks), bought at the next open, "
+          f"{hm['cost']}% cost, with models that never saw the year they were scored on:\n")
+        w(f"- **{pp['beat']}%** of picks beat the average share over the holding period (a random share: {pp['rand_beat']}%).")
+        w(f"- **{pp['up']}%** rose more than {hm['cost']}% (a random share: {pp['rand_up']}%); {pp['big_loss']}% lost more than 10% (random: {pp['rand_big_loss']}%).")
+        w(f"- Average pick **{pp['avg']}%** per holding period after costs; the average share {pp['mkt']}%.")
+        ix = f" and Rs {g['index']} lakh in the NEPSE index" if g.get("index") else ""
+        w(f"- Rs 1 lakh became **Rs {g['top']} lakh** vs Rs {g['mkt']} lakh in the average share{ix} "
+          f"({g['cagr']}% vs {g['cagr_mkt']}% a year; the median of {g['starts']} start days, {g['starts_ahead']} of them ahead; range Rs {g['start_lo']}–{g['start_hi']} lakh).")
+        w(f"- Ahead of the average share in {hm['years_beat']} of {hm['years_n']} years and {mo['beat']}% of holding periods; {100 - mo['up']:.0f}% of periods lost money; "
+          f"worst period {mo['worst']}%; worst fall from a peak {hm['drawdown']['top']}% (average share {hm['drawdown']['mkt']}%).")
+        w(f"- The rule was chosen from {hm['rules_tried']} list rules on {sp['chosen_on']['from'][:4]}–{int(sp['chosen_on']['to'][:4]) - 1} only "
+          f"(rank there now: {hm['rank_h1']}): {sp['chosen_on']['top']}% vs {sp['chosen_on']['mkt']}% a year. "
+          f"Out of sample since {sp['after']['from'][:4]}: **{sp['after']['top']}% vs {sp['after']['mkt']}%** a year ({sp['after']['ahead']} of {sp['after']['starts']} start days ahead).")
+        w(f"- Deflated Sharpe of the edge: {hm['dsr']} (above 0.95 is convincing).\n")
+        if hm.get("grid"):
+            w("### Every list rule tried (per year after costs, list vs average share on the start day with the median edge; then the edge and how many start days were ahead)\n")
+            w("| Hold | Score | Min turnover | Per sector | Size | Picks beat avg | 2020-22 | 2023- | All |")
+            w("|---|---|---|---|---|---|---|---|---|")
+            cell = lambda x: f"{x[0]} vs {x[1]} ({x[2]:+}, {x[3]}/{x[4]})" if x[2] is not None else "–"  # noqa: E731
+            for x in hm["grid"]:
+                w(f"| {x['hz']}{' **(chosen)**' if x['chosen'] else ''} | {x['score']} | {x['liq']:g} lakh | {x['cap'] or 'any'} | {x['n']} | {x['beat']}% | "
+                  f"{cell(x['h1'])} | {cell(x['h2'])} | {cell(x['all'])} |")
+            w("")
     w("## Today's list\n")
     w("| # | Stock | Sector | Close | Conviction | 20/60/120 | Waves D · W · M | Stop | Target | R:R |")
     w("|---|---|---|---|---|---|---|---|---|---|")
@@ -939,4 +1169,5 @@ if __name__ == "__main__":
     ap.add_argument("--jobs", type=int, default=0, help="parallel workers (default: all cores)")
     ap.add_argument("--no-lgb", action="store_true", help="skip LightGBM even if installed")
     ap.add_argument("--log", action="store_true", help="upsert today's list into data/deep/deep-picks-log.csv")
+    ap.add_argument("--dump", default=None, help="also save the out-of-sample scores to this pickle (research)")
     main(ap.parse_args())

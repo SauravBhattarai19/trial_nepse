@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>NEPSE Analyst · AI stock screener and market breadth</title>
+  <title>NEPSE Analyst · what to buy and how accurate it is</title>
   <meta name="description" content="Daily NEPSE stock analysis: AI-ranked suggestions, technical setups with their measured track record, sector rotation, market map and market breadth. Updated after every trading day.">
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect x='2' y='6' width='3' height='7' fill='%231baf7a'/%3E%3Crect x='7' y='3' width='3' height='9' fill='%23e34948'/%3E%3Crect x='12' y='5' width='2' height='6' fill='%231baf7a'/%3E%3C/svg%3E">
   <link rel="stylesheet" href="style.css">
@@ -15,8 +15,9 @@
       <div><b>NEPSE Analyst</b><span class="fresh" id="fresh">Loading…</span></div>
     </div>
     <nav class="tabs" aria-label="Views">
-      <a href="#v=today" data-view="today">Today</a>
-      <a href="#v=deep" data-view="deep">Deep picks</a>
+      <a href="#v=home" data-view="home">Home</a>
+      <a href="#v=today" data-view="today">Daily scan</a>
+      <a href="#v=deep" data-view="deep">Deep research</a>
       <a href="#v=screener" data-view="screener">Screener</a>
       <a href="#v=stock" data-view="stock">Stock</a>
       <a href="#v=sectors" data-view="sectors">Sectors</a>
@@ -30,6 +31,42 @@
   </header>
 
   <div class="loading" id="boot">Loading today's analysis…</div>
+
+  <!-- ============================== HOME ============================== -->
+  <section class="view" id="v-home" hidden>
+    <p class="hm-mkt" id="hm-mkt"></p>
+    <section class="card hm-hero" aria-labelledby="hm-h">
+      <div class="hm-title">
+        <h1 id="hm-h">What to buy now</h1>
+        <p class="sub" id="hm-sub"></p>
+      </div>
+      <div class="stale-note" id="hm-stale" hidden></div>
+      <div class="hm-list" id="hm-picks"></div>
+      <p class="hm-sum" id="hm-sum"></p>
+      <div class="hm-rule" id="hm-rule"></div>
+    </section>
+
+    <section class="card hm-acc" aria-labelledby="acc-h">
+      <h2 id="acc-h">How accurate is it?</h2>
+      <p class="hm-head" id="hm-head"></p>
+      <p class="sub" id="hm-acc-sub"></p>
+      <div class="hm-tiles" id="hm-tiles"></div>
+      <div class="hm-verdict" id="hm-verdict"></div>
+      <div class="hm-grid">
+        <div class="hm-box">
+          <h3>Rs 1 lakh following the list <small id="hm-c-sub"></small></h3>
+          <div class="bt-legend" id="hm-lg"></div>
+          <div class="chart" id="c-home"></div>
+        </div>
+        <div class="hm-box" id="hm-years"></div>
+        <div class="hm-box hm-span" id="hm-cal"></div>
+      </div>
+    </section>
+
+    <section class="card hm-live" id="hm-live" aria-label="Real results so far"></section>
+    <section class="hm-weak" id="hm-weak"></section>
+    <p class="hm-more">More detail: <a href="#v=deep">Deep research</a> (every model and test) · <a href="#v=today">Daily scan</a> (today's setups and the daily AI) · <a href="#v=screener">Screener</a> · <a href="#v=sectors">Sectors</a> · <a href="#v=market">Market breadth</a>. Past behaviour, not advice: the models see prices and turnover only, not earnings, dividends or news.</p>
+  </section>
 
   <!-- ============================== TODAY ============================== -->
   <section class="view" id="v-today" hidden>

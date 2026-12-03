@@ -4,7 +4,7 @@
  * scripts/build_screener.py after every trading day. All scores, setups and
  * their track records are computed there; this file only draws them.
  *
- * Views live in the URL hash (#v=today|deep|screener|stock|sectors|market|evidence,
+ * Views live in the URL hash (#v=home|today|deep|screener|stock|sectors|market|evidence,
  * q=<symbol> for the stock view). The "Market breadth" view is the original
  * chart in app.js, started lazily the first time it is opened; it keeps its own
  * hash keys (s, r, ma, ...) and leaves v / q alone.
@@ -13,7 +13,7 @@
   "use strict";
   const $ = (id) => document.getElementById(id);
   const LC = window.LightweightCharts;
-  const VIEWS = ["today", "deep", "screener", "stock", "sectors", "market", "evidence"];
+  const VIEWS = ["home", "today", "deep", "screener", "stock", "sectors", "market", "evidence"];
   const MARKET_KEYS = ["mf", "deb", "adl", "s", "adj", "r", "ma", "p", "sec", "sig", "per"];
   const STAGES = { 0: "–", 1: "1 · Basing", 2: "2 · Advancing", 3: "3 · Topping", 4: "4 · Declining" };
   const MAP_SCALE = { ch1: 3, ch5: 6, ch20: 12, ch60: 25 };
@@ -22,7 +22,7 @@
   const bySym = {};
   const detailCache = new Map();
   const state = {
-    view: "today", sym: null, mapWin: "ch1", sort: { k: "ai", d: -1 }, filters: new Set(), fq: "", fsec: "",
+    view: "home", sym: null, mapWin: "ch1", sort: { k: "ai", d: -1 }, filters: new Set(), fq: "", fsec: "",
     lower: "vol", tf: "D", range: { D: 250, W: 156, M: 9999 }, over: { ma: true, st: true, bb: false, ev: true, sr: true, ew: true },
   };
   // range buttons and moving averages per chart timeframe
@@ -219,7 +219,7 @@
   function readRoute() {
     const p = new URLSearchParams(location.hash.slice(1));
     let v = p.get("v");
-    if (!VIEWS.includes(v)) v = MARKET_KEYS.some((k) => p.has(k)) ? "market" : "today";   // old breadth links
+    if (!VIEWS.includes(v)) v = MARKET_KEYS.some((k) => p.has(k)) ? "market" : "home";   // old breadth links
     return { v, q: p.get("q") ? p.get("q").toUpperCase() : null };
   }
   function go(view, sym) {
@@ -237,6 +237,7 @@
     for (const name of VIEWS) $("v-" + name).hidden = name !== v;
     for (const a of document.querySelectorAll(".tabs a")) a.setAttribute("aria-current", a.dataset.view === v ? "page" : "false");
     if (v === "market") window.NepseMarket && window.NepseMarket.start();
+    if (v === "home" && S) renderHome();
     if (v === "today" && S) { renderMap(); renderWatch(); }
     if (v === "screener") renderScreener();
     if (v === "sectors") renderSectors();
@@ -362,7 +363,7 @@
   }
   function renderToday() {
     renderRegime();
-    $("picks-sub").textContent = `liquid stocks (median turnover ≥ ${S.pick_liq_min} lakh/day), at most ${2} per sector`;
+    $("picks-sub").textContent = `the daily model, for scanning: liquid stocks (median turnover ≥ ${S.pick_liq_min} lakh/day), at most ${2} per sector. The tested buy list is on Home.`;
     $("picks").innerHTML = S.picks.map(card).join("");
     $("leaders").innerHTML = S.leaders.map((x) => row(x, "leader")).join("");
     $("avoid").innerHTML = S.avoid.map((x) => row(x, "avoid")).join("");
@@ -963,6 +964,135 @@
       `<li><b>Limits:</b> it sees only prices and turnover, not earnings, dividends, rates or NRB policy. Past behaviour, not advice.</li></ul>`;
   }
 
+  // ---------------------------------------------------------------- home: one buy list and how accurate it has been
+  // S.home is written by build_screener.py from the committed deep research run
+  // (its list + plain-language scorecard) and today's prices (how the list and
+  // every recorded list have done since).
+  let homeChart = null, homeObs = null;
+  const dlong = (s) => (s ? new Date(s + "T00:00:00Z").toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric", timeZone: "UTC" }) : "–");
+  const rsLakh = (v, d = 1) => (fin(v) ? "Rs " + v.toFixed(d) + " lakh" : "–");
+  const of100 = (v) => (fin(v) ? Math.round(v) : "–");
+  const holdWord = (hz) => (hz === 20 ? "a month" : hz === 60 ? "3 months" : hz === 120 ? "6 months" : hz + " trading days");
+  function renderHome() {
+    const R = S.regime, h = S.home;
+    const bw = R.score == null ? "" : R.score >= 4 ? "bullish" : R.score <= 1 ? "bearish" : "mixed";
+    $("hm-mkt").innerHTML = `NEPSE <b>${fmt(R.nepse)}</b> <span class="${cls(R.nepse_chg)}">${arrow(R.nepse_chg)}${pct(R.nepse_chg, 2)}</span> on ${esc(dlong(R.nepse_date))} · ` +
+      `${R.adv ?? "–"} shares up, ${R.dec ?? "–"} down · market breadth ${R.score ?? "–"}/5${bw ? ` (${bw})` : ""}`;
+    if (!h || !h.picks || !h.picks.length) {
+      $("hm-sub").innerHTML = `No deep research run is committed yet, so there is no tested buy list. Run <code>python scripts/deep_research.py --log</code> on your computer and push <code>data/deep/</code>. Meanwhile, the <a href="#v=today">daily scan</a> has the daily model's ratings.`;
+      for (const id of ["hm-picks", "hm-sum", "hm-rule"]) $(id).innerHTML = "";
+      document.querySelector(".hm-acc").hidden = true; $("hm-live").hidden = true; $("hm-weak").hidden = true;
+      return;
+    }
+    const sc = h.score, hz = h.hz, n = h.picks.length, sess = h.sessions;
+    // ---- the list
+    $("hm-sub").innerHTML = `The ${n} shares the model rates best for the next ${holdWord(hz)} (${hz} trading days), among shares trading at least ${sc ? sc.liq_min : 5} lakh a day, at most ${sc ? sc.max_per_sector : 2} from one sector. ` +
+      `Made from data through <b>${esc(dlong(h.list_date))}</b>` + (sess == null ? "." : sess === 0 ? `: buy at the next session's open.` : `, ${sess} trading day${sess > 1 ? "s" : ""} ago.`);
+    const st = $("hm-stale");
+    st.hidden = !(sess != null && sess >= hz);
+    if (!st.hidden) st.innerHTML = `⚠ This list is <b>${sess} trading days</b> old, so its ${holdWord(hz)} hold is over. Make a new one on your computer with <code>python scripts/deep_research.py --log</code>, then push <code>data/deep/</code>.`;
+    const head = `<div class="hm-row hr"><span>#</span><span>Share</span>` +
+      `<span class="c-buy" data-tip="The next session's opening price after the list was made: how the tests bought">Buy price</span>` +
+      `<span>Now</span><span data-tip="From the buy price to the latest close (up to ${hz} trading days)">Change</span>` +
+      `<span class="c-sc" data-tip="Model score out of 99: the average of its 1-, 3- and 6-month ratings">Score</span></div>`;
+    $("hm-picks").innerHTML = head + h.picks.map((x, i) => {
+      const now = bySym[x.s];
+      return `<div class="hm-row" role="link" data-sym="${esc(x.s)}" tabindex="0" aria-label="Open ${esc(x.s)}">` +
+        `<span class="rk">${i + 1}</span><span class="nm"><b>${esc(x.s)}</b><small>${esc(x.sec)}</small></span>` +
+        `<span class="c-buy">${fin(x.buy) ? fmt(x.buy) : `<small class="quiet">next open</small>`}</span>` +
+        `<span>${now && fin(now.c) ? fmt(now.c) : "–"}</span>` +
+        `<span class="${cls(x.ret)}">${fin(x.ret) ? arrow(x.ret) + pct(x.ret, 1) : `<small class="quiet">–</small>`}</span>` +
+        `<span class="c-sc"><span class="hm-bar" aria-hidden="true"><i style="width:${x.conv}%"></i></span>${x.conv}</span></div>`;
+    }).join("");
+    $("hm-sum").innerHTML = fin(h.avg)
+      ? `Since the buy: the ${n} picks average <b class="${cls(h.avg)}">${pct(h.avg, 1)}</b>, the average share <b>${pct(h.mkt, 1)}</b>` +
+        (sess < hz ? ` (${sess} of ${hz} trading days in: too early to judge).` : ` over the full ${hz} trading days.`)
+      : `Prices update after every trading day.`;
+    $("hm-rule").innerHTML = `<b>How to use it</b> (exactly what was tested)<ol class="hm-steps">` +
+      `<li><b>Buy</b> all ${n} in equal amounts at the next session's open.</li>` +
+      `<li><b>Hold</b> ${hz} trading days (about ${holdWord(hz)}). The tests used no stop-loss.</li>` +
+      `<li><b>Switch</b> to the newest list when the ${holdWord(hz)} are up. A newer list in between is for new money; keep what you hold until its time.</li></ol>`;
+
+    const acc = document.querySelector(".hm-acc");
+    acc.hidden = !sc;
+    if (sc) renderHomeAccuracy(sc, hz);
+    renderHomeLive(h, sc, hz);
+    const cal = sc && sc.calibration ? sc.calibration.beat : null;
+    $("hm-weak").hidden = !h.weak.length;
+    $("hm-weak").innerHTML = `<p><b>Lowest-rated liquid shares now:</b> ${h.weak.map((x) => `<a href="#v=stock&q=${encodeURIComponent(x.s)}" data-sym="${esc(x.s)}">${esc(x.s)}</a>`).join(", ")}.` +
+      (cal && fin(cal[0]) ? ` This is where the model is most useful: in the tests, shares in the bottom tenth by score beat the average share over ${holdWord(hz)} only ${Math.round(cal[0])} times in 100. Worth a second look if you hold one.` : "") + `</p>`;
+  }
+  function renderHomeAccuracy(sc, hz) {
+    const pp = sc.per_pick, g = sc.growth, mo = sc.periods, dd = sc.drawdown, sp = sc.split, t = theme();
+    const per = holdWord(hz), y0 = sc.from.slice(0, 4), y1 = sc.to.slice(0, 4);
+    const aft = sp && sp.after, aY = aft ? aft.from.slice(0, 4) : null;
+    $("hm-head").innerHTML = `Rs 1 lakh following the list from ${y0} became <b>${rsLakh(g.top)}</b>: the average share made ${rsLakh(g.mkt)}` +
+      (fin(g.index) ? `, the NEPSE index ${rsLakh(g.index)}` : "") + ".";
+    $("hm-acc-sub").textContent = `Tested on every trading day from ${dlong(sc.from)} to ${dlong(sc.last_list)} (${nf0.format(pp.n)} picks), bought at the next open and held ${per}, with a ${sc.cost}% trading cost. ` +
+      `Each year was scored by models trained only on earlier years, so they never saw the future they were judged on.`;
+    const tile = (big, lab, base) => `<div class="hm-tile"><div class="big">${big}</div><div class="lab">${lab}</div><div class="base">${base}</div></div>`;
+    $("hm-tiles").innerHTML =
+      tile(`${of100(pp.beat)}<small>/100</small>`, `picks beat the average share over ${per}`, `random share: ${of100(pp.rand_beat)}/100 (a few big winners lift the average, so most shares lag it)`) +
+      tile(`${of100(pp.up)}<small>/100</small>`, `picks rose more than ${sc.cost}%`, `random share: ${of100(pp.rand_up)}/100`) +
+      tile(`${of100(pp.big_loss)}<small>/100</small>`, `picks lost more than 10%`, `random share: ${of100(pp.rand_big_loss)}/100`) +
+      tile(pct(pp.avg, 1), `average pick per ${per}, after costs`, `average share: ${pct(pp.mkt, 1)}`) +
+      (aft ? tile(`${pct(aft.top, 1)}<small>/yr</small>`, `since ${aY}, the out-of-sample years`, `average share: ${pct(aft.mkt, 1)}/yr`) : "") +
+      tile(pct(dd.top, 0), "worst fall from a peak", `average share: ${pct(dd.mkt, 0)}`);
+    const d = sc.dsr, conf = d == null ? "Unknown" : d >= 0.95 ? "High" : d >= 0.8 ? "Fairly high" : d >= 0.6 ? "Moderate" : "Low";
+    const cb = sc.calibration.beat, base = cb.reduce((a, b) => a + b, 0) / cb.length;
+    const recent = aft ? aft.top - aft.mkt : null, early = sp ? sp.chosen_on.top - sp.chosen_on.mkt : null;
+    $("hm-verdict").innerHTML =
+      `<p><b>In plain words:</b> the ranking is real but the edge is small. The higher the model rates a share, the more often it beat the average share (chart below), ` +
+      `and it is best at spotting shares to <b>avoid</b>: the lowest-rated tenth beat the average only ${Math.round(cb[0])} times in 100, the highest-rated ${Math.round(cb[9])}. ` +
+      `As a ${sc.n}-share list held ${per}, it grew money faster than the average share (${pct(g.cagr, 1)} vs ${pct(g.cagr_mkt, 1)} a year) with smaller falls` +
+      (fin(early) && fin(recent) ? `, but most of that came in ${sp.chosen_on.from.slice(0, 4)}–${Number(sp.chosen_on.to.slice(0, 4)) - 1} (${signed(early, 1)} points a year); since ${aY} it is ${Math.abs(recent) < 2 ? "close to even" : recent > 0 ? "ahead" : "behind"} (${signed(recent, 1)} points a year).` : ".") + `</p>` +
+      `<p><b>How sure can we be?</b> <span class="conf c-${conf.split(" ").pop().toLowerCase()}">${conf}</span> ` +
+      (d == null ? "" : `About a ${Math.round(d * 100)}% chance the edge is more than luck, after allowing for every model setting and the ${sc.rules_tried} list rules tried (scientists ask for 95%). `) +
+      `${g.starts_ahead} of ${g.starts} possible start days ended ahead of the average share (Rs ${g.start_lo.toFixed(1)}–${g.start_hi.toFixed(1)} lakh). The real results below are the honest test.</p>`;
+    // growth of 1 lakh
+    $("hm-c-sub").textContent = `${y0}–${y1}, after costs, typical start day, log scale`;
+    $("hm-lg").innerHTML = [["The list", t.accent], ["Average share", t.ink2]].map(([nm, col]) => `<span class="item"><span class="sw sw-line" style="background:${col}"></span>${nm}</span>`).join("");
+    const el = $("c-home");
+    if (homeChart) { homeChart.remove(); homeChart = null; }
+    homeChart = LC.createChart(el, Object.assign(chartOpts(t, true), { rightPriceScale: { borderColor: t.border, mode: LC.PriceScaleMode.Logarithmic, minimumWidth: 56 },
+      handleScroll: false, handleScale: false }));
+    const so = (color, w) => ({ color, lineWidth: w, priceLineVisible: false, lastValueVisible: true, priceFormat: { type: "price", precision: 2, minMove: 0.01 } });
+    homeChart.addLineSeries(so(t.ink2, 1.5)).setData(sc.curve.d.map((time, i) => ({ time, value: sc.curve.mkt[i] / 100 })));
+    homeChart.addLineSeries(so(t.accent, 2)).setData(sc.curve.d.map((time, i) => ({ time, value: sc.curve.top[i] / 100 })));
+    if (!homeObs) { homeObs = new ResizeObserver(() => homeChart && homeChart.resize(el.clientWidth, el.clientHeight)); homeObs.observe(el); }
+    homeChart.resize(el.clientWidth, el.clientHeight);
+    homeChart.timeScale().fitContent();
+    // year by year
+    const full = (240 / hz) * 0.75;
+    $("hm-years").innerHTML = `<h3>Year by year</h3><table class="evt hm-yt"><thead><tr><th>Year</th><th>The list</th><th>Average share</th><th></th></tr></thead><tbody>` +
+      sc.years.map(([y, a, b, k]) => `<tr><td>${y}${k < full ? "<small class=quiet>*</small>" : ""}</td><td>${pct(a, 1)}</td><td>${pct(b, 1)}</td>` +
+        `<td class="${a > b ? "pos" : "neg"}">${a > b ? "✓ ahead" : "✗ behind"}</td></tr>`).join("") +
+      `</tbody></table><p class="note">After costs, typical start day.${sc.years.some((x) => x[3] < full) ? " * part of a year." : ""} ` +
+      `The list rule was chosen on ${sp ? sp.chosen_on.from.slice(0, 4) + "–" + (Number(sp.chosen_on.to.slice(0, 4)) - 1) : "earlier years"} only; later years are its out-of-sample check.</p>`;
+    // calibration: does a higher score mean a better share?
+    $("hm-cal").innerHTML = `<h3>Does a higher score mean a better share?</h3>` +
+      vbars(cb.map((v) => v - base), cb.map((_, i) => String(i + 1)), {
+        label: "How often shares beat the average share, by score tenth", w: 640, h: 210, foot: ["← lowest score", "highest score →"],
+        fmt: (v) => Math.round(v + base) + "%",
+        tip: (v, i) => `Score tenth ${i + 1} of 10: beat the average share over the next ${per} ${Math.round(v + base)} times in 100 (all shares: ${Math.round(base)})`,
+      }) +
+      `<p class="note">Every share, every day since ${y0}, split into tenths by its score: how often it beat the average share over the next ${per}. Bars show the gap to all shares (${Math.round(base)} in 100). A useful score rises from left to right; this one does, and most steeply at the low end.</p>`;
+  }
+  function renderHomeLive(h, sc, hz) {
+    const L = h.log, pp = sc ? sc.per_pick : null;
+    let body;
+    if (!L || !L.lists) body = `<p>No list has been recorded yet. Running <code>python scripts/deep_research.py --log</code> records each new list, and this box then shows how the lists really did.</p>`;
+    else if (!L.done_lists) body = `<p>Recording started on <b>${esc(dlong(L.since))}</b> (${L.lists} list${L.lists > 1 ? "s" : ""} so far). The first one finishes its ${holdWord(hz)} in <b>${L.next_due} trading day${L.next_due === 1 ? "" : "s"}</b>. ` +
+      `From then on this box shows how many picks really rose and beat the market${pp ? `, next to the test's ${of100(pp.up)} and ${of100(pp.beat)} in 100` : ""}.</p>`;
+    else body = `<div class="hm-tiles live">` +
+      `<div class="hm-tile"><div class="big">${of100(L.up)}<small>/100</small></div><div class="lab">rose more than ${sc ? sc.cost : 1}%</div><div class="base">${pp ? `test: ${of100(pp.up)}/100` : ""}</div></div>` +
+      `<div class="hm-tile"><div class="big">${of100(L.beat)}<small>/100</small></div><div class="lab">beat the average share</div><div class="base">${pp ? `test: ${of100(pp.beat)}/100` : ""}</div></div>` +
+      `<div class="hm-tile"><div class="big">${pct(L.avg, 1)}</div><div class="lab">average pick, after costs</div><div class="base">average share: ${pct(L.mkt, 1)}</div></div>` +
+      `<div class="hm-tile"><div class="big">${L.done_lists}</div><div class="lab">lists finished their ${holdWord(hz)}</div><div class="base">${L.picks} picks since ${esc(dlong(L.since))}</div></div></div>` +
+      (L.done_lists < 60 ? `<p class="note">A few lists say little, and lists made on nearby days share most of their shares; judge it after a year.</p>` : "");
+    $("hm-live").innerHTML = `<h2>Real results so far <small class="quiet">not a backtest: each list recorded on the day it was made</small></h2>${body}`;
+  }
+
   // ---------------------------------------------------------------- deep picks (data/deep.json, from scripts/deep_research.py)
   let DP = null, dpChart = null, dpObs = null;
   state.dp = { h: 20, tf: "D", eh: 60, all: false };
@@ -1004,8 +1134,15 @@
       `<li><b>Inputs, tested out of sample:</b> ${D.horizons.map((h) => { const a = H(D.models, h).ablation; return `${h} sessions: ${a.with_ew.toFixed(3)} with every input, ${a.no_ew_states.toFixed(3)} without the wave states, ${a.without_ew.toFixed(3)} with the daily AI's inputs only`; }).join("; ")} (rank correlation). ` +
       `${D.horizons.filter((h) => { const a = H(D.models, h).ablation; return a.no_ew_states >= a.with_ew; }).length >= 2 ? "The wave states themselves add nothing; what helps is the weekly and monthly readings (oscillators, averages), which mostly signal that extended stocks fall back." : "The wave states add a little on top of the weekly and monthly readings."} ` +
       `The final models use: ${D.horizons.map((h) => `${h}s ${esc((H(D.models, h).final || {}).inputs || "all inputs")}`).join(", ")}.</li>` +
-      `<li><b>Conviction top 10, re-ranked every 20 sessions:</b> ${pct(C20.cagr, 1)}/yr after ${D.trade_rules.cost}% costs vs ${pct(C20.mkt, 1)}/yr for the average stock, worst drawdown ${pct(C20.maxdd, 0)}; deflated Sharpe ${C20.dsr ?? "–"} (${C20.dsr >= 0.95 ? "convincing" : "not yet statistically convincing: treat it as a filter"}).</li></ul></div></div>`;
-    $("dp-picks-sub").textContent = `top conviction among liquid stocks, at most 2 per sector · conviction = average rank of the 20-, 60- and 120-session models`;
+      `<li><b>Conviction top 10 of every share in the universe, re-ranked every 20 sessions:</b> ${pct(C20.cagr, 1)}/yr after ${D.trade_rules.cost}% costs vs ${pct(C20.mkt, 1)}/yr for the average stock, worst drawdown ${pct(C20.maxdd, 0)}; deflated Sharpe ${C20.dsr ?? "–"} (${C20.dsr >= 0.95 ? "convincing" : "not yet statistically convincing: treat it as a filter"}).</li>` +
+      (D.home && D.home.split ? `<li><b>The buy list (Home's rule, chosen from ${D.home.rules_tried} list rules on ${D.home.split.chosen_on.from.slice(0, 4)}–${Number(D.home.split.chosen_on.to.slice(0, 4)) - 1} only):</b> ` +
+        `${pct(D.home.split.chosen_on.top, 1)} vs ${pct(D.home.split.chosen_on.mkt, 1)} a year there; since ${D.home.split.after.from.slice(0, 4)}, out of sample, ${pct(D.home.split.after.top, 1)} vs ${pct(D.home.split.after.mkt, 1)}. ` +
+        `A sector cap or a high turnover floor hurt one-month holds. The rule with the best ${D.home.split.chosen_on.from.slice(0, 4)}–${Number(D.home.split.chosen_on.to.slice(0, 4)) - 1} result was kept; some others did better later, but switching to them now would be hindsight. Every rule tried is in <code>data/deep/REPORT.md</code>.</li>` : "") +
+      `</ul></div></div>`;
+    const HM = D.home;
+    $("dp-picks-sub").textContent = HM
+      ? `the same list as Home: top ${HM.n} by conviction among shares trading ≥ ${HM.liq_min} lakh a day, at most ${HM.max_per_sector} per sector, held ${HM.hz} sessions · conviction = average rank of the 20-, 60- and 120-session models`
+      : `top conviction among liquid stocks, at most 2 per sector · conviction = average rank of the 20-, 60- and 120-session models`;
     $("dp-picks").innerHTML = D.picks.map((x) => dpCard(x, D)).join("");
     renderDeepModels(D);
     renderDeepPort(D, hz);
@@ -1144,7 +1281,7 @@
       if (nav) { e.preventDefault(); go(nav.dataset.view, nav.dataset.view === "stock" ? state.sym : null); return; }
       const mk = e.target.closest("[data-market]");
       if (mk) { e.preventDefault(); window.NepseMarket.openSymbol(mk.dataset.market); const p = new URLSearchParams(location.hash.slice(1)); p.set("v", "market"); p.set("s", mk.dataset.market); location.hash = "#" + p.toString(); return; }
-      if (e.target.closest("#v-today, #v-screener tbody, #v-sectors .rrg")) { if (openSymFromEvent(e)) return; }
+      if (e.target.closest("#v-home, #v-today, #v-screener tbody, #v-sectors .rrg")) { if (openSymFromEvent(e)) return; }
       const srt = e.target.closest("#scr button[data-sort]");
       if (srt) { const k = srt.dataset.sort; state.sort = { k, d: state.sort.k === k ? -state.sort.d : k === "s" ? 1 : -1 }; renderScreener(); return; }
       const sec = e.target.closest("#sec-t tr[data-sec], #rrg [data-sec]");
@@ -1185,6 +1322,7 @@
       if (sc) { sc.ro.disconnect(); sc.c1.remove(); sc.c2.remove(); sc = null; }
       if (portChart) { portChart.remove(); portChart = null; }
       renderToday();
+      if (state.view === "home") renderHome();
       if (state.view === "stock") openStock(state.sym);
       if (state.view === "sectors") renderSectors();
       if (state.view === "evidence") renderEvidence();

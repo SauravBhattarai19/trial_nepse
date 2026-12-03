@@ -1,23 +1,86 @@
 # Deep research report: data through 2026-12-02
 
-Generated 2026-12-03T01:32:02Z (full run, 28 model settings, 3 min on 8 workers). Everything below is measured walk-forward, without look-ahead: each number comes from data that was not used to make the decision it scores.
+Generated 2026-12-03T02:04:15Z (full run, 28 model settings, 5 min on 4 workers). Everything below is measured walk-forward, without look-ahead: each number comes from data that was not used to make the decision it scores.
+
+## In plain words: how accurate is the list?
+
+The list rule (top 10 by conviction, at least 5 lakh median daily turnover, at most 2 per sector, held 60 sessions), tested on every trading day from 2020-01-01 to 2026-08-18 (14,980 picks), bought at the next open, 1.0% cost, with models that never saw the year they were scored on:
+
+- **48.2%** of picks beat the average share over the holding period (a random share: 44.1%).
+- **51.2%** rose more than 1.0% (a random share: 47.8%); 19.7% lost more than 10% (random: 23.8%).
+- Average pick **5.87%** per holding period after costs; the average share 5.05%.
+- Rs 1 lakh became **Rs 3.09 lakh** vs Rs 2.59 lakh in the average share and Rs 2.0 lakh in the NEPSE index (19.8% vs 16.5% a year; the median of 60 start days, 51 of them ahead; range Rs 1.69–5.37 lakh).
+- Ahead of the average share in 3 of 6 years and 40.0% of holding periods; 44% of periods lost money; worst period -17.7%; worst fall from a peak -29.2% (average share -37.5%).
+- The rule was chosen from 48 list rules on 2020–2022 only (rank there now: 1): 38.2% vs 30.2% a year. Out of sample since 2023: **6.7% vs 5.9%** a year (34 of 60 start days ahead).
+- Deflated Sharpe of the edge: 0.524 (above 0.95 is convincing).
+
+### Every list rule tried (per year after costs, list vs average share on the start day with the median edge; then the edge and how many start days were ahead)
+
+| Hold | Score | Min turnover | Per sector | Size | Picks beat avg | 2020-22 | 2023- | All |
+|---|---|---|---|---|---|---|---|---|
+| 20 | conviction | 0 lakh | any | 10 | 50.8% | 37.0 vs 33.4 (+3.5, 3/5) | 10.0 vs 6.1 (+3.9, 5/5) | 19.9 vs 16.1 (+3.7, 4/5) |
+| 20 | conviction | 0 lakh | any | 30 | 49.6% | 37.4 vs 33.8 (+3.6, 4/5) | 8.7 vs 4.7 (+4.1, 5/5) | 22.7 vs 18.9 (+3.8, 5/5) |
+| 20 | conviction | 0 lakh | 2 | 10 | 48.8% | 36.3 vs 33.4 (+2.8, 4/5) | 2.4 vs 6.1 (-3.7, 1/5) | 14.7 vs 16.1 (-1.4, 2/5) |
+| 20 | conviction | 0 lakh | 2 | 30 | 47.2% | 32.3 vs 37.4 (-5.2, 0/5) | 3.4 vs 6.1 (-2.7, 0/5) | 12.1 vs 16.0 (-3.9, 0/5) |
+| 20 | conviction | 5 lakh | any | 10 | 50.5% | 34.5 vs 33.4 (+1.0, 3/5) | 10.0 vs 6.1 (+3.9, 5/5) | 19.0 vs 16.1 (+2.8, 4/5) |
+| 20 | conviction | 5 lakh | any | 30 | 49.5% | 35.5 vs 33.4 (+2.0, 4/5) | 8.7 vs 4.7 (+4.1, 5/5) | 21.8 vs 18.9 (+2.9, 4/5) |
+| 20 | conviction | 5 lakh | 2 | 10 | 48.9% | 35.3 vs 33.4 (+1.9, 4/5) | 2.4 vs 6.1 (-3.7, 1/5) | 14.4 vs 16.1 (-1.8, 2/5) |
+| 20 | conviction | 5 lakh | 2 | 30 | 47.3% | 19.1 vs 23.5 (-4.4, 0/5) | 3.4 vs 6.1 (-2.7, 0/5) | 14.1 vs 17.8 (-3.6, 0/5) |
+| 20 | conviction | 25 lakh | any | 10 | 49.3% | 17.1 vs 23.5 (-6.3, 1/5) | 4.3 vs 6.1 (-1.8, 2/5) | 15.1 vs 16.1 (-1.0, 2/5) |
+| 20 | conviction | 25 lakh | any | 30 | 48.5% | 29.6 vs 33.4 (-3.8, 1/5) | 5.8 vs 6.1 (-0.3, 1/5) | 14.7 vs 16.1 (-1.5, 1/5) |
+| 20 | conviction | 25 lakh | 2 | 10 | 49.0% | 32.4 vs 33.4 (-1.0, 2/5) | 0.4 vs 4.7 (-4.2, 1/5) | 13.1 vs 16.1 (-3.1, 1/5) |
+| 20 | conviction | 25 lakh | 2 | 30 | 47.3% | 25.9 vs 30.8 (-4.9, 0/5) | 3.2 vs 6.1 (-2.8, 0/5) | 12.4 vs 16.0 (-3.6, 0/5) |
+| 20 | 20-session model | 0 lakh | any | 10 | 50.9% | 37.1 vs 37.4 (-0.3, 2/5) | 13.3 vs 6.1 (+7.3, 4/5) | 18.7 vs 16.1 (+2.6, 4/5) |
+| 20 | 20-session model | 0 lakh | any | 30 | 49.4% | 30.2 vs 33.4 (-3.2, 0/5) | 10.3 vs 4.7 (+5.6, 5/5) | 19.4 vs 18.9 (+0.5, 3/5) |
+| 20 | 20-session model | 0 lakh | 2 | 10 | 48.6% | 32.1 vs 33.8 (-1.7, 2/5) | 0.0 vs 4.2 (-4.2, 1/5) | 11.9 vs 16.0 (-4.1, 1/5) |
+| 20 | 20-session model | 0 lakh | 2 | 30 | 47.0% | 31.2 vs 33.8 (-2.6, 0/5) | 1.4 vs 6.5 (-5.1, 0/5) | 12.2 vs 16.1 (-4.0, 0/5) |
+| 20 | 20-session model | 5 lakh | any | 10 | 50.8% | 34.6 vs 37.4 (-2.8, 2/5) | 13.3 vs 6.1 (+7.3, 4/5) | 17.4 vs 16.1 (+1.3, 4/5) |
+| 20 | 20-session model | 5 lakh | any | 30 | 49.3% | 29.0 vs 33.4 (-4.5, 0/5) | 10.3 vs 4.7 (+5.6, 5/5) | 18.5 vs 18.9 (-0.4, 2/5) |
+| 20 | 20-session model | 5 lakh | 2 | 10 | 48.6% | 31.8 vs 33.4 (-1.6, 2/5) | 0.0 vs 4.2 (-4.2, 1/5) | 15.2 vs 18.9 (-3.8, 2/5) |
+| 20 | 20-session model | 5 lakh | 2 | 30 | 47.0% | 31.9 vs 33.8 (-1.9, 0/5) | 1.4 vs 6.5 (-5.1, 0/5) | 13.9 vs 17.8 (-3.8, 0/5) |
+| 20 | 20-session model | 25 lakh | any | 10 | 49.2% | 25.2 vs 37.4 (-12.2, 1/5) | 8.0 vs 6.1 (+1.9, 3/5) | 11.8 vs 16.1 (-4.4, 1/5) |
+| 20 | 20-session model | 25 lakh | any | 30 | 48.3% | 22.6 vs 33.4 (-10.9, 0/5) | 7.1 vs 4.7 (+2.4, 4/5) | 15.3 vs 18.9 (-3.7, 1/5) |
+| 20 | 20-session model | 25 lakh | 2 | 10 | 48.7% | 30.0 vs 33.4 (-3.5, 1/5) | 0.5 vs 4.2 (-3.8, 1/5) | 12.4 vs 17.8 (-5.3, 0/5) |
+| 20 | 20-session model | 25 lakh | 2 | 30 | 46.9% | 28.8 vs 33.8 (-5.0, 0/5) | 1.6 vs 6.1 (-4.5, 0/5) | 7.8 vs 12.1 (-4.3, 0/5) |
+| 60 | conviction | 0 lakh | any | 10 | 49.8% | 31.4 vs 30.3 (+1.1, 3/5) | 10.3 vs 6.5 (+3.8, 3/5) | 19.5 vs 15.9 (+3.6, 4/5) |
+| 60 | conviction | 0 lakh | any | 30 | 48.8% | 32.0 vs 30.3 (+1.7, 4/5) | 14.2 vs 8.3 (+5.9, 4/5) | 19.6 vs 15.9 (+3.7, 4/5) |
+| 60 | conviction | 0 lakh | 2 | 10 | 48.1% | 31.7 vs 25.1 (+6.7, 5/5) | 12.4 vs 10.4 (+2.0, 4/5) | 24.2 vs 20.3 (+3.9, 5/5) |
+| 60 | conviction | 0 lakh | 2 | 30 | 46.9% | 33.4 vs 31.9 (+1.5, 4/5) | 6.0 vs 6.5 (-0.5, 1/5) | 16.3 vs 15.9 (+0.4, 3/5) |
+| 60 | conviction | 5 lakh | any | 10 | 49.3% | 29.0 vs 30.3 (-1.2, 2/5) | 10.3 vs 6.5 (+3.8, 3/5) | 18.3 vs 15.9 (+2.4, 3/5) |
+| 60 | conviction | 5 lakh | any | 30 | 48.5% | 29.9 vs 30.3 (-0.4, 2/5) | 14.2 vs 8.3 (+5.9, 4/5) | 19.3 vs 15.9 (+3.3, 4/5) |
+| 60 **(chosen)** | conviction | 5 lakh | 2 | 10 | 48.2% | 42.7 vs 31.9 (+10.8, 5/5) | 12.4 vs 10.4 (+2.0, 4/5) | 18.9 vs 14.3 (+4.6, 5/5) |
+| 60 | conviction | 5 lakh | 2 | 30 | 47.0% | 36.1 vs 31.9 (+4.2, 4/5) | 6.0 vs 6.5 (-0.5, 1/5) | 16.1 vs 15.3 (+0.8, 5/5) |
+| 60 | conviction | 25 lakh | any | 10 | 47.6% | 26.8 vs 30.3 (-3.4, 0/5) | 7.0 vs 6.5 (+0.5, 3/5) | 13.4 vs 15.9 (-2.5, 2/5) |
+| 60 | conviction | 25 lakh | any | 30 | 47.0% | 29.5 vs 31.9 (-2.4, 1/5) | 8.5 vs 6.5 (+1.9, 4/5) | 19.7 vs 20.3 (-0.5, 2/5) |
+| 60 | conviction | 25 lakh | 2 | 10 | 47.9% | 33.7 vs 30.3 (+3.5, 4/5) | 9.5 vs 6.5 (+3.0, 4/5) | 19.1 vs 15.9 (+3.1, 3/5) |
+| 60 | conviction | 25 lakh | 2 | 30 | 46.8% | 31.6 vs 30.3 (+1.3, 3/5) | 3.9 vs 3.8 (+0.1, 3/5) | 15.0 vs 15.9 (-0.9, 2/5) |
+| 60 | 60-session model | 0 lakh | any | 10 | 48.8% | 29.4 vs 26.4 (+3.0, 3/5) | 9.3 vs 8.3 (+1.0, 3/5) | 15.0 vs 15.3 (-0.3, 2/5) |
+| 60 | 60-session model | 0 lakh | any | 30 | 47.7% | 29.3 vs 26.4 (+3.0, 3/5) | 4.4 vs 3.8 (+0.6, 4/5) | 17.4 vs 15.9 (+1.5, 4/5) |
+| 60 | 60-session model | 0 lakh | 2 | 10 | 48.0% | 27.6 vs 22.7 (+4.8, 3/5) | 9.2 vs 3.8 (+5.4, 4/5) | 16.9 vs 11.7 (+5.2, 4/5) |
+| 60 | 60-session model | 0 lakh | 2 | 30 | 46.3% | 32.8 vs 30.3 (+2.5, 3/5) | 6.2 vs 6.5 (-0.3, 2/5) | 15.3 vs 15.3 (-0.0, 2/5) |
+| 60 | 60-session model | 5 lakh | any | 10 | 48.4% | 29.8 vs 30.3 (-0.4, 2/5) | 9.3 vs 8.3 (+1.0, 3/5) | 11.8 vs 11.7 (+0.1, 3/5) |
+| 60 | 60-session model | 5 lakh | any | 30 | 47.4% | 27.3 vs 25.1 (+2.2, 3/5) | 4.4 vs 3.8 (+0.6, 4/5) | 16.5 vs 15.3 (+1.2, 4/5) |
+| 60 | 60-session model | 5 lakh | 2 | 10 | 48.1% | 32.2 vs 25.1 (+7.2, 4/5) | 9.2 vs 3.8 (+5.4, 4/5) | 22.2 vs 15.9 (+6.3, 4/5) |
+| 60 | 60-session model | 5 lakh | 2 | 30 | 46.4% | 32.8 vs 30.3 (+2.6, 4/5) | 6.2 vs 6.5 (-0.3, 2/5) | 16.0 vs 15.9 (+0.1, 4/5) |
+| 60 | 60-session model | 25 lakh | any | 10 | 46.7% | 15.0 vs 22.7 (-7.7, 1/5) | 4.9 vs 8.3 (-3.4, 2/5) | 14.4 vs 15.9 (-1.5, 0/5) |
+| 60 | 60-session model | 25 lakh | any | 30 | 46.3% | 28.8 vs 30.3 (-1.5, 1/5) | 5.4 vs 6.5 (-1.1, 0/5) | 14.1 vs 15.9 (-1.8, 1/5) |
+| 60 | 60-session model | 25 lakh | 2 | 10 | 47.5% | 32.2 vs 31.9 (+0.3, 3/5) | 11.4 vs 6.5 (+4.9, 4/5) | 15.4 vs 14.3 (+1.1, 4/5) |
+| 60 | 60-session model | 25 lakh | 2 | 30 | 46.0% | 28.8 vs 30.3 (-1.4, 2/5) | 9.0 vs 8.3 (+0.7, 3/5) | 15.0 vs 15.9 (-0.9, 2/5) |
 
 ## Today's list
 
 | # | Stock | Sector | Close | Conviction | 20/60/120 | Waves D · W · M | Stop | Target | R:R |
 |---|---|---|---|---|---|---|---|---|---|
 | 1 | MBL | Commercial Banks | 280.1 | 95 | 99/99/88 | AB · AB · AB | 263.75 (−5.8%) | 312.79 (+11.7%) | 2.0 |
-| 2 | SICL | Non Life Insurance | 526.7 | 94 | 90/98/95 | D5 · BB · AC | 501.09 (−4.9%) | 580.86 (+10.3%) | 2.11 |
+| 2 | SICL | Non Life Insurance | 526.7 | 95 | 90/99/95 | D5 · BB · AC | 501.09 (−4.9%) | 580.86 (+10.3%) | 2.11 |
 | 3 | GUFL | Finance | 496.0 | 94 | 92/93/98 | BB · BB · AC | 471.27 (−5.0%) | 540.89 (+9.1%) | 1.82 |
-| 4 | NABIL | Commercial Banks | 555.0 | 94 | 87/96/99 | AC · U3 · D2 | 524.46 (−5.5%) | 573.0 (+3.2%) | 0.59 |
-| 5 | BNHC | Hydro Power | 260.1 | 94 | 98/95/89 | U2 · U2 · U2 | 244.67 (−5.9%) | 301.0 (+15.7%) | 2.65 |
+| 4 | IGI | Non Life Insurance | 370.0 | 94 | 95/96/90 | BB · BB · BB | 351.3 (−5.1%) | 438.9 (+18.6%) | 3.68 |
+| 5 | EHPL | Hydro Power | 318.9 | 93 | 88/95/97 | D4 · D5 · BB | 286.87 (−10.0%) | 559.66 (+75.5%) | 7.52 |
 | 6 | SIKLES | Hydro Power | 601.0 | 93 | 95/94/91 | AB · AB · U2 | 576.7 (−4.0%) | 649.59 (+8.1%) | 2.0 |
-| 7 | IGI | Non Life Insurance | 370.0 | 92 | 95/92/90 | BB · BB · BB | 351.3 (−5.1%) | 438.9 (+18.6%) | 3.68 |
-| 8 | MDB | Development Banks | 543.0 | 85 | 78/88/91 | D2 · AC · AB | 516.71 (−4.8%) | 672.21 (+23.8%) | 4.92 |
-| 9 | KSBBL | Development Banks | 479.9 | 84 | 85/91/77 | U2 · AB · AB | 456.34 (−4.9%) | 507.0 (+5.6%) | 1.15 |
-| 10 | NTC | Others | 950.0 | 78 | 94/81/59 | U3 · AB · D2 | 887.46 (−6.6%) | 989.9 (+4.2%) | 0.64 |
-| 11 | RLFL | Finance | 392.8 | 77 | 67/79/84 | BB · D3 · AC | 361.6 (−7.9%) | 435.8 (+10.9%) | 1.38 |
-| 12 | JBLB | Microfinance | 1255.9 | 76 | 75/77/74 | U2 · U2 · D2 | 1180.01 (−6.0%) | 1333.0 (+6.1%) | 1.02 |
+| 7 | NABIL | Commercial Banks | 555.0 | 90 | 87/85/99 | AC · U3 · D2 | 524.46 (−5.5%) | 573.0 (+3.2%) | 0.59 |
+| 8 | MDB | Development Banks | 543.0 | 86 | 78/89/91 | D2 · AC · AB | 516.71 (−4.8%) | 672.21 (+23.8%) | 4.92 |
+| 9 | GMFIL | Finance | 392.0 | 85 | 82/89/84 | BB · BB · AC | 368.96 (−5.9%) | 528.71 (+34.9%) | 5.93 |
+| 10 | KSBBL | Development Banks | 479.9 | 84 | 85/88/77 | U2 · AB · AB | 456.34 (−4.9%) | 507.0 (+5.6%) | 1.15 |
 
 Wave codes: **U2** Wave 2 pullback in a new uptrend; **U3** Wave 3 up; **U4** Wave 4 pullback; **U5** Wave 5 up (late); **D2** Wave 2 bounce in a downtrend; **D3** Wave 3 down; **D4** Wave 4 bounce in a downtrend; **D5** Wave 5 down (exhaustion); **AB** Correction: wave B bounce; **AC** Correction: wave C down; **BB** Counter-rally: wave B dip; **BC** Counter-rally: wave C up.
 
@@ -25,20 +88,20 @@ Wave codes: **U2** Wave 2 pullback in a new uptrend; **U3** Wave 3 up; **U4** Wa
 
 | Horizon | Out-of-sample IC | All inputs | Without wave states | Daily-AI inputs only | PBO | Top-10 after costs | Average share | Max drawdown | Deflated Sharpe |
 |---|---|---|---|---|---|---|---|---|---|
-| 20 sessions | 0.0859 (conviction 0.0855) | 0.079 | 0.0777 | 0.073 | 0.3 | 23.8%/yr | 18.9%/yr | -45.6% | 0.629 |
-| 60 sessions | 0.08 (conviction 0.1033) | 0.0863 | 0.0982 | 0.0895 | 0.577 | 16.9%/yr | 20.3%/yr | -39.6% | 0.251 |
-| 120 sessions | 0.0687 (conviction 0.0693) | 0.0661 | 0.0751 | 0.0526 | 0.529 | 26.6%/yr | 24.1%/yr | -29.6% | 0.442 |
+| 20 sessions | 0.0852 (conviction 0.0868) | 0.0788 | 0.0771 | 0.0731 | 0.397 | 25.2%/yr | 18.9%/yr | -45.8% | 0.705 |
+| 60 sessions | 0.0837 (conviction 0.1047) | 0.0862 | 0.098 | 0.0888 | 0.54 | 17.8%/yr | 20.3%/yr | -40.8% | 0.287 |
+| 120 sessions | 0.068 (conviction 0.0705) | 0.0652 | 0.0764 | 0.0523 | 0.562 | 27.6%/yr | 24.1%/yr | -29.5% | 0.5 |
 
-Final models: 20 sessions: lgb {'lr': 0.08, 'leaves': 7, 'leaf_n': 200, 'iters': 250} on all inputs; 60 sessions: lgb {'lr': 0.03, 'leaves': 31, 'leaf_n': 200, 'iters': 250} on all inputs; 120 sessions: lgb {'lr': 0.08, 'leaves': 7, 'leaf_n': 800, 'iters': 250} on all inputs.
+Final models: 20 sessions: lgb {'lr': 0.08, 'leaves': 7, 'leaf_n': 200, 'iters': 250} on all inputs; 60 sessions: lgb {'lr': 0.08, 'leaves': 7, 'leaf_n': 800, 'iters': 250} on all inputs; 120 sessions: lgb {'lr': 0.08, 'leaves': 7, 'leaf_n': 800, 'iters': 250} on all inputs.
 
 
 ### Risk controls on the conviction top 10
 
 | Horizon | No stop | 2.5 ATR stop | Wave-invalidation stop | Breadth filter (cash when < 50% above 50-day) |
 |---|---|---|---|---|
-| 20 sessions | 23.8%/yr, dd -45.6% | 15.8%/yr, dd -54.5% | 15.3%/yr, dd -55.7% | 21.0%/yr, dd -40.0% |
-| 60 sessions | 16.9%/yr, dd -39.6% | 17.5%/yr, dd -25.8% | 16.8%/yr, dd -27.3% | 12.3%/yr, dd -27.4% |
-| 120 sessions | 26.6%/yr, dd -29.6% | 19.4%/yr, dd -26.0% | 18.2%/yr, dd -29.3% | 18.3%/yr, dd 0.0% |
+| 20 sessions | 25.2%/yr, dd -45.8% | 16.3%/yr, dd -53.6% | 15.7%/yr, dd -55.1% | 22.2%/yr, dd -40.2% |
+| 60 sessions | 17.8%/yr, dd -40.8% | 19.2%/yr, dd -27.2% | 18.3%/yr, dd -28.7% | 12.5%/yr, dd -27.7% |
+| 120 sessions | 27.6%/yr, dd -29.5% | 20.5%/yr, dd -25.1% | 19.2%/yr, dd -28.7% | 18.4%/yr, dd 0.0% |
 
 IC = average daily rank correlation with the return vs the average share (0 = no skill). PBO = probability that the best setting in-sample is below median out of sample (under 0.5 is good). Deflated Sharpe = probability the portfolio's edge over the average share is real after accounting for every setting tried (above 0.95 is convincing).
 

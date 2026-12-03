@@ -64,12 +64,13 @@ The code that updates data on a daily basis resides in the `.github/workflows` d
 
 **Live: https://sauravbhattarai19.github.io/trial_nepse/**
 
-The site has seven views (tabs at the top; each has its own URL, e.g. `#v=stock&q=NABIL`):
+The site has eight views (tabs at the top; each has its own URL, e.g. `#v=stock&q=NABIL`). **Start with Home**: it is the one page that sums up the rest.
 
 | View | What it shows |
 |---|---|
-| **Today** | the market in one strip (NEPSE, breadth score, advancers/decliners, money flow, leading sectors); a "since your last visit" note; your watchlist with alerts; the **AI top-rated** stocks as cards with the reasons behind each score; **technical leaders** (the strongest charts by the textbook, with whether the AI agrees); **review before buying more** (the AI's lowest-rated liquid stocks); the setups that fired today, each with how it has actually done on NEPSE; and a market map (size = turnover, colour = 1D/1W/1M/3M return) |
-| **Deep picks** | the buy list from the latest *deep research* run (below): conviction from 20-, 60- and 120-session models, each stock's Elliott Wave counts on daily/weekly/monthly bars, an entry/stop/target plan, and the full evidence (does it work, which inputs help, what each wave state was followed by, stop-loss and breadth-filter tests) |
+| **Home** | the one thing to look at: **what to buy now** (the 10 highest-rated liquid shares from the latest deep research run, at most 2 per sector, with the buy price, the price now and the change since) and **how accurate it is, in plain numbers**: out of 100 picks how many rose and how many beat the average share (against a share picked at random), the average pick per month, what Rs 1 lakh became, years ahead of the market, the worst fall, a plain verdict with how sure we can be, a year-by-year table, and whether higher scores really did better. Every number tests exactly the list shown, out of sample. Below that, the **real results** of every recorded list once its month is over (not a backtest) |
+| **Daily scan** | the market in one strip (NEPSE, breadth score, advancers/decliners, money flow, leading sectors); a "since your last visit" note; your watchlist with alerts; the **AI top-rated** stocks as cards with the reasons behind each score; **technical leaders** (the strongest charts by the textbook, with whether the AI agrees); **review before buying more** (the AI's lowest-rated liquid stocks); the setups that fired today, each with how it has actually done on NEPSE; and a market map (size = turnover, colour = 1D/1W/1M/3M return) |
+| **Deep research** | everything behind Home's list, from the latest *deep research* run (below): conviction from 20-, 60- and 120-session models, each stock's Elliott Wave counts on daily/weekly/monthly bars, an entry/stop/target plan, and the full evidence (does it work, which inputs help, what each wave state was followed by, stop-loss and breadth-filter tests) |
 | **Screener** | every stock in one sortable table (returns, AI score, trend rating, IBD-style RS, Minervini template, Weinstein stage, automatic Elliott Wave state on D/W/M, RSI, relative volume, recent setups, 90-day sparkline) with one-tap filters |
 | **Stock** | daily, weekly or monthly candlesticks with the automatic Elliott Wave count drawn on (wave labels, the alternate count dashed, Fibonacci target and invalidation lines) and an Elliott Wave Oscillator pane; 20/50/200-day averages, Supertrend, Bollinger bands, auto support/resistance, setup markers and the trailing stop; a lower pane for turnover, RSI, MACD, the stock's AI-score history or its strength vs NEPSE; side cards explaining the AI score, recent setups, the trend-template checklist and price levels |
 | **Sectors** | a relative rotation graph (sectors moving Improving → Leading → Weakening → Lagging against the average stock) and a sector table; tap a sector to screen its stocks |
@@ -142,8 +143,9 @@ LightGBM) and ridge models for 20, 60 and 120 sessions. Each year from
 2020 on is predicted by models trained only on earlier data, and even
 the choice of model setting and input set is made from earlier years
 only. It reports the probability of backtest overfitting (CSCV) and the
-deflated Sharpe ratio, and writes `data/deep/` (the site's *Deep picks*
-view, `REPORT.md`, and a forward-test log).
+deflated Sharpe ratio, and writes `data/deep/` (the site's *Home* list and
+its accuracy scorecard, the *Deep research* view, `REPORT.md`, and a
+forward-test log).
 
 ```bash
 pip install -r scripts/requirements.txt lightgbm
@@ -153,9 +155,25 @@ python scripts/deep_research.py --jobs 32      # an HPC node: one worker per cor
 git add data/deep && git commit -m "Deep research run" && git push   # the site redeploys
 ```
 
-Re-run it weekly (Saturday works: the market is closed); the site says
-how old the run is. What the first run found (Dec 2026, out of sample):
+Re-run it when you are ready to switch to a new list (the list is meant
+to be held 3 months), or weekly if you add new money; the site says how
+old the run is. What the Dec 2026 runs found (out of sample):
 
+- **The buy list (Home):** the 10 highest-conviction shares trading at
+  least 5 lakh a day, at most 2 per sector, held 60 sessions. This rule
+  was chosen from 48 list rules on its 2020–22 results only. Per pick,
+  48 in 100 beat the average share over the 3 months (a random share: 44)
+  and 20 in 100 lost more than 10% (random: 24). Rs 1 lakh from 2020 became
+  Rs 3.1 lakh vs Rs 2.6 lakh in the average share and Rs 2.0 lakh in the
+  NEPSE index, with a smaller worst fall (−29% vs −38%). Most of that edge
+  came in 2020–22; since 2023 it is close to even with the average share
+  (about +1 point a year). Deflated Sharpe 0.52: not convincing.
+- **The ranking is real and best at spotting losers:** the lowest-rated
+  tenth beat the average share only 35 times in 100, the highest 49.
+- **What hurt:** the first list rule (1-month hold, only shares trading
+  25 lakh+ a day, 2 per sector) trailed the average share. One-month
+  holds lose to trading costs and a sector cap; the edge sits partly in
+  less-traded shares.
 - **Elliott Wave as a trading rule did not work on NEPSE.** Buying each
   bullish count at the next open and selling at its Fibonacci target, its
   invalidation level or a time limit lagged the average stock in every
@@ -164,11 +182,7 @@ how old the run is. What the first run found (Dec 2026, out of sample):
 - **Wave states added nothing as model inputs**; the weekly/monthly
   readings did (mostly as mean reversion: stocks far above their weekly
   and monthly averages tended to lag).
-- The **conviction top 10** (re-ranked every 20 sessions) beat the
-  average stock after 1% costs, but its deflated Sharpe ratio is below
-  0.95, so it is not yet statistically convincing. Use it as a filter.
-  At 20 sessions, stop-losses cut returns; at 60 they roughly halved
-  the drawdown.
+- Costs are 1% per round trip; capital gains tax is not included.
 
 See `data/deep/REPORT.md` for the current numbers.
 
