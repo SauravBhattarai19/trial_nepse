@@ -146,7 +146,7 @@ def record_payload(L, M, X, plan, always):
     dates = list(plan["equity"].index)
     pp, pa, pn = I.perf(plan["equity"]), I.perf(always["equity"]), I.perf(nep)
     years = sorted(set(pp["years"]) | set(pn["years"]))
-    split = "2021-01-01"
+    split = SPLIT
 
     def part(eq, lo, hi):
         e = eq[(eq.index >= lo) & (eq.index < hi)]
@@ -175,6 +175,35 @@ def record_payload(L, M, X, plan, always):
         "stance": stance_evidence(M),
         "score": score_evidence(X),
     }
+
+
+SETUPS = ((I.N_SLOTS, I.SECTOR_CAP), (10, None), (5, 2), (5, None))  # (slots, max per sector; None = no limit); first = the plan
+SPLIT = "2021-01-01"                                 # the record's two periods
+
+
+def setups_payload(L, M, X, plan):
+    """The plan's rules with fewer slots and/or no sector limit, for the My portfolio
+    page. Besides the run from BACKTEST_FROM, each setup is restarted every quarter of
+    2017-2019, because with few holdings one lucky start can carry the result."""
+    starts = [str(d.date()) for d in pd.date_range(I.BACKTEST_FROM, "2019-12-31", freq="QS")]
+    out = []
+    for slots, cap in SETUPS:
+        kw = {"n_slots": slots, "sector_cap": cap if cap is not None else 10 ** 6}
+        R = plan if (slots, cap) == SETUPS[0] else I.simulate(L, M, X, **kw)
+        eq = R["equity"]
+        p = I.perf(eq)
+        runs = [I.perf(I.simulate(L, M, X, start=s, **kw)["equity"]) for s in starts]
+        cagrs = np.array([r["cagr"] for r in runs])
+        out.append({
+            "slots": slots, "cap": cap,
+            "cagr": pct(p["cagr"]), "maxdd": pct(p["maxdd"]),
+            "h1": pct(I.perf(eq[eq.index < SPLIT])["cagr"]), "h2": pct(I.perf(eq[eq.index >= SPLIT])["cagr"]),
+            "trades": round(len(R["trades"]) / (len(eq) / 230.0)),
+            "starts": len(starts), "med": pct(np.median(cagrs)), "lo": pct(cagrs.min()), "hi": pct(cagrs.max()),
+            "worst": pct(min(r["maxdd"] for r in runs)),
+            "positions": sorted(x["sym"] for x in R["positions"]),
+        })
+    return out
 
 
 def share_reasons(row):
@@ -381,6 +410,7 @@ def main():
         "stocks": stocks,
         "sectors": sectors_payload(stocks),
         "record": record_payload(L, M, X, plan, always),
+        "setups": setups_payload(L, M, X, plan),
         "live": live_payload(rows, M),
         "model": {"fits": [{"quarter": q, "rows": n} for q, n in fits]},
     }

@@ -192,6 +192,10 @@ main { max-width: 1240px; margin: 0 auto; padding: 16px 18px 8px; }
 .my-cap { display: flex; flex-wrap: wrap; gap: 8px 14px; align-items: center; margin-bottom: 12px; }
 .my-cap label { display: flex; gap: 8px; align-items: center; font-weight: 600; }
 .my-cap input { width: 160px; }
+.my-setup { display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: center; margin-bottom: 12px; }
+.my-setup .lbl { font-weight: 600; }
+.tbl tr.on td { background: var(--chip-on); }
+.tbl tr.on td:first-child { box-shadow: inset 3px 0 0 var(--s1); }
 .my-add { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 12px; }
 .my-add input { width: 120px; }
 .alloc { display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; }
@@ -302,3 +306,5 @@ html.ct-noscroll, html.ct-noscroll body { overflow: hidden; }
   .do-row { grid-template-columns: 46px 1fr; }
   .do-row > :last-child { grid-column: 2; }
 }
+#my-setups td.sym { white-space: normal; min-width: 120px; }
+@media (max-width: 640px) { #my-setups td.sym { min-width: 96px; font-size: 12px; } #my-setups .tbl th, #my-setups .tbl td { padding: 6px 5px; } }

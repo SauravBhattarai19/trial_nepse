@@ -72,7 +72,7 @@ after each trading day from the data in this repository.
 | Page | What it shows |
 |---|---|
 | **Today** | the market stance (0%, 33%, 67% or 100% in shares) with the three money-flow readings behind it and what would change it; what to do at the next open; the market in six numbers; the model portfolio (10 slots, buy price, stop, score now); the best-rated shares with the reasons behind each score |
-| **My portfolio** | enter what you own (kept in your browser only): for each holding sell / hold, its trailing stop, score and rating, how much to keep in shares at today's stance, and which shares fill your empty slots. Export/import as a file |
+| **My portfolio** | enter what you own (kept in your browser only): for each holding sell / hold, its trailing stop, score and rating, how much to keep in shares at today's stance, and which shares fill your empty slots. Choose your setup (10 or 5 slots, at most 2 per sector or any sector) next to a table of what each setup did, from 1 Jan 2017 and restarted every quarter of 2017–2019. Export/import as a file |
 | **Stocks** | every rated share in one sortable table: score, rating (Buy / Hold / Sell / Not rated), returns, distance from the 1-year high, turnover; filter by sector or rating |
 | **Stock** | candlesticks with 50/200-day averages, volume, the model portfolio's buys and sells and its stop; the score's history; why it scores what it does; the plan's past trades in it. Chart tools: reset, zoom, log scale, horizontal and trend lines, snapshot, full screen |
 | **Market** | NEPSE with the stance, the 10/15/20-session money flow with its 45%/55% lines, % of shares above their 50-day average; a sector table (tap a sector to list its shares) |

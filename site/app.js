@@ -255,8 +255,39 @@
   function myLoad() { try { return JSON.parse(localStorage.getItem(MY_KEY)) || { cash: 0, holdings: [] }; } catch (e) { return { cash: 0, holdings: [] }; } }
   function mySave(d) { try { localStorage.setItem(MY_KEY, JSON.stringify(d)); } catch (e) { /* private mode */ } }
 
+  // the investor's own setup: slots (10 = the plan, or 5) and most shares per sector (2 = the plan, null = any)
+  function mySetup(me) {
+    const st = me.setup || {};
+    return { slots: st.slots === 5 ? 5 : P.rules.slots, cap: st.cap === null ? null : P.rules.sector_cap };
+  }
+  const setupName = (x) => `${x.slots} slots · ${x.cap == null ? "any sector" : `at most ${x.cap} per sector`}`;
+  const isPlan = (x) => x.slots === P.rules.slots && x.cap === P.rules.sector_cap;
+
+  function renderSetups(cur) {
+    const list = P.setups || [];
+    document.querySelectorAll("#my-slots button").forEach((b) => b.setAttribute("aria-pressed", String(+b.dataset.v === cur.slots)));
+    document.querySelectorAll("#my-capsel button").forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.v === (cur.cap == null ? "any" : String(cur.cap)))));
+    if (!list.length) { $("my-setups").innerHTML = '<p class="hint">Not available in this build.</p>'; return; }
+    const R = P.record, plan = list.find(isPlan) || list[0];
+    const mine = list.find((x) => x.slots === cur.slots && x.cap === cur.cap) || plan;
+    const h = R.halves || [];
+    $("my-setups").innerHTML = `<div class="tbl-wrap"><table class="tbl"><thead><tr><th>Setup</th><th class="n">A year since ${fdate(R.from)}</th><th class="n">Worst fall</th>` +
+      h.map((x) => `<th class="n">${esc(x.label)}</th>`).join("") +
+      `<th class="n" data-tip="The same rules restarted at the start of every quarter of 2017–2019 (${mine.starts} runs), each to today: the middle result and the range. With fewer shares, luck matters more.">Restarted each quarter: middle (range)</th><th class="n">Worst fall in any run</th><th class="n">Trades a year</th></tr></thead><tbody>` +
+      list.map((x) => `<tr class="${x === mine ? "on" : ""}"><td class="sym">${setupName(x)}${isPlan(x) ? ' <span class="hint">(the plan)</span>' : ""}</td>` +
+        `<td class="n"><b>${fmt(x.cagr)}%</b></td><td class="n">${fmt(x.maxdd)}%</td><td class="n">${fmt(x.h1)}%</td><td class="n">${fmt(x.h2)}%</td>` +
+        `<td class="n">${fmt(x.med)}% <span class="hint">(${fmt(x.lo, 0)} to ${fmt(x.hi, 0)})</span></td><td class="n">${fmt(x.worst)}%</td><td class="n">${x.trades}</td></tr>`).join("") +
+      `</tbody></table></div>
+      <p class="verdict-line">${mine === plan
+        ? `You follow the plan's setup: ${plan.slots} slots of ${Math.round(100 / plan.slots)}%, at most ${plan.cap} shares per sector. This is what the model portfolio and the track record use.`
+        : `Your setup: <b>${setupName(mine)}</b>. Since ${fdate(R.from)} it made ${fmt(mine.cagr)}% a year against the plan's ${fmt(plan.cagr)}%; restarted at different dates, its middle result was ${fmt(mine.med)}% against ${fmt(plan.med)}%. The model portfolio on Today still shows the plan's setup.`}</p>
+      <p class="hint">In these tests fewer shares and no sector limit made more in both periods. Restarted at different dates the gap was smaller (compare the middle results), and the worst falls were similar or deeper. Each share is also a bigger part of your money (a 5-slot holding that falls 15% costs you 3%, not 1.5%), so a few shares or one sector decide your year. The plan keeps the spread-out setup on purpose; choosing more concentration is your call.</p>`;
+  }
+
   async function renderPortfolio() {
     const me = myLoad();
+    const setup = mySetup(me);
+    renderSetups(setup);
     $("my-cap").value = me.cash || "";
     const add = $("my-add");
     if (!add.d.value) add.d.value = P.as_of;
@@ -279,7 +310,8 @@
     const value = (x) => (fin(x.close) ? x.close * x.h.q : 0);
     const inShares = info.reduce((a, x) => a + value(x), 0);
     const total = inShares + (+me.cash || 0);
-    const inv = P.stance.invested, slots = P.rules.slots, target = targetSlots();
+    const inv = P.stance.invested, slots = setup.slots, target = Math.round(slots * inv);
+    const capFull = (n) => setup.cap != null && n >= setup.cap;
     // actions, in the plan's order: stop, sell rating, then stance cut on the lowest scores
     for (const x of info) {
       x.stop = fin(x.peak) ? x.peak * (1 - P.rules.trail) : null;
@@ -321,7 +353,7 @@
       <div class="tile"><small>Total</small><b>${money(total)}</b></div>
       <div class="tile"><small>In shares now</small><b>${money(inShares)}</b><em>${fmt(pctNow, 0)}%</em></div>
       <div class="tile"><small>Stance target</small><b>${money(want)}</b><em>${Math.round(inv * 100)}%</em></div>
-      <div class="tile"><small>One slot (10%)</small><b>${money(slotSize)}</b></div></div>
+      <div class="tile"><small>One slot (${Math.round(100 / slots)}%)</small><b>${money(slotSize)}</b></div></div>
       <div class="alloc-bar" role="img" aria-label="Now ${fmt(pctNow, 0)}% in shares, target ${Math.round(inv * 100)}%"><b style="width:${Math.min(100, pctNow)}%;background:var(--s1)"></b></div>
       <div class="hint">Bar: your share of money in shares now; target ${Math.round(inv * 100)}%.</div>
       <div class="alloc-msg">${msg}</div>`;
@@ -335,14 +367,26 @@
     const empty = Math.max(0, Math.min(target - staying.length, room));
     const cands = [];
     for (const r of P.stocks.filter((r) => r.rating === "Buy").sort((a, b) => b.score - a.score)) {
-      if (heldSyms.has(r.s) || (perSec[r.sec] || 0) >= P.rules.sector_cap) continue;
+      if (heldSyms.has(r.s) || capFull(perSec[r.sec] || 0)) continue;
       cands.push(r);
       perSec[r.sec] = (perSec[r.sec] || 0) + 1;
       if (cands.length >= Math.max(empty + 3, 6)) break;
     }
-    $("myb-sub").textContent = empty ? `${empty} empty slot${empty > 1 ? "s" : ""} at today's stance: take them in this order (max ${P.rules.sector_cap} per sector, counting what you hold)` : "no empty slots at today's stance; these are next in line";
+    $("myb-sub").textContent = empty ? `${empty} empty slot${empty > 1 ? "s" : ""} at today's stance: take them in this order (${setup.cap == null ? "no sector limit" : `max ${setup.cap} per sector, counting what you hold`})` : "no empty slots at today's stance; these are next in line";
     $("my-buy").innerHTML = cands.map((r, i) => pickCard(r, i < empty ? `· <b>slot ${i + 1}</b>` : "· reserve")).join("") || '<p class="hint">No share is rated Buy right now.</p>';
   }
+  for (const [id, key] of [["my-slots", "slots"], ["my-capsel", "cap"]]) {
+    $(id).addEventListener("click", (e) => {
+      const btn = e.target.closest("button");
+      if (!btn) return;
+      const me = myLoad(), cur = mySetup(me);
+      if (key === "slots") cur.slots = +btn.dataset.v; else cur.cap = btn.dataset.v === "any" ? null : +btn.dataset.v;
+      me.setup = cur;
+      mySave(me);
+      renderPortfolio();
+    });
+  }
+  $("my-setup-link").addEventListener("click", (e) => { e.preventDefault(); $("my-setups-card").scrollIntoView({ behavior: "smooth" }); });
   $("my-cap").addEventListener("change", () => { const me = myLoad(); me.cash = Math.max(0, +$("my-cap").value || 0); mySave(me); renderPortfolio(); });
   $("my-add").addEventListener("submit", (e) => {
     e.preventDefault();

@@ -73,6 +73,18 @@
           <label>Cash set aside for shares (Rs) <input id="my-cap" type="number" min="0" step="1000" inputmode="numeric" placeholder="e.g. 1000000"></label>
           <span class="hint" id="my-cap-hint">Your holdings are valued at the last close and added to this cash for the total.</span>
         </div>
+        <div class="my-setup">
+          <span class="lbl">Your setup</span>
+          <div class="seg" id="my-slots" role="group" aria-label="How many shares to hold">
+            <button type="button" data-v="10" aria-pressed="true">10 slots</button>
+            <button type="button" data-v="5" aria-pressed="false">5 slots</button>
+          </div>
+          <div class="seg" id="my-capsel" role="group" aria-label="Most shares per sector">
+            <button type="button" data-v="2" aria-pressed="true">at most 2 per sector</button>
+            <button type="button" data-v="any" aria-pressed="false">any sector</button>
+          </div>
+          <a class="hint" href="#portfolio" id="my-setup-link">what each setup did ↓</a>
+        </div>
         <div id="my-alloc"></div>
       </section>
 
@@ -94,6 +106,11 @@
       <section class="card" aria-labelledby="myb-h">
         <div class="card-h"><h2 id="myb-h">Shares to fill empty slots</h2><span class="hint" id="myb-sub"></span></div>
         <div class="picks" id="my-buy"></div>
+      </section>
+
+      <section class="card" aria-labelledby="mys-h" id="my-setups-card">
+        <div class="card-h"><h2 id="mys-h">How many shares to hold</h2><span class="hint">the plan's rules with each setup · after 0.5% cost per buy or sell</span></div>
+        <div id="my-setups"></div>
       </section>
     </section>
 
