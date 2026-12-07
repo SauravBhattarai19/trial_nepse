@@ -60,243 +60,167 @@ A few things worth knowing:
 
 The code that updates data on a daily basis resides in the `.github/workflows` directory and runs on Github Actions as a CRON job. The workflow runs 5 times every day (Sunday to Friday), starting at 15:15 Nepal time right after the market closes, so that if the data collection is missed the first time then it will work the second time and so on. A later run also refreshes today's row if the prices on the site changed.
 
-## Interactive chart (GitHub Pages)
+## The NEPSE Plan (GitHub Pages)
 
 **Live: https://sauravbhattarai19.github.io/trial_nepse/**
 
-The site has eight views (tabs at the top; each has its own URL, e.g. `#v=stock&q=NABIL`). **Start with Home**: it is the one page that sums up the rest.
+A daily plan for a mid-term investor: someone who holds shares for one to
+three months and wants two answers every evening. **How much of my money
+should be in shares right now?** and **which shares?** Everything is rebuilt
+after each trading day from the data in this repository.
 
-| View | What it shows |
+| Page | What it shows |
 |---|---|
-| **Home** | the one thing to look at: **what to buy now** (the 10 highest-rated liquid shares from the latest deep research run, at most 2 per sector, with the buy price, the price now and the change since) and **how accurate it is, in plain numbers**: out of 100 picks how many rose and how many beat the average share (against a share picked at random), the average pick per month, what Rs 1 lakh became, years ahead of the market, the worst fall, a plain verdict with how sure we can be, a year-by-year table, and whether higher scores really did better. Every number tests exactly the list shown, out of sample. Below that, the **real results** of every recorded list once its month is over (not a backtest) |
-| **Daily scan** | the market in one strip (NEPSE, breadth score, advancers/decliners, money flow, leading sectors); a "since your last visit" note; your watchlist with alerts; the **AI top-rated** stocks as cards with the reasons behind each score; **technical leaders** (the strongest charts by the textbook, with whether the AI agrees); **review before buying more** (the AI's lowest-rated liquid stocks); the setups that fired today, each with how it has actually done on NEPSE; and a market map (size = turnover, colour = 1D/1W/1M/3M return) |
-| **Deep research** | everything behind Home's list, from the latest *deep research* run (below): conviction from 20-, 60- and 120-session models, each stock's Elliott Wave counts on daily/weekly/monthly bars, an entry/stop/target plan, and the full evidence (does it work, which inputs help, what each wave state was followed by, stop-loss and breadth-filter tests) |
-| **Screener** | every stock in one sortable table (returns, AI score, trend rating, IBD-style RS, Minervini template, Weinstein stage, automatic Elliott Wave state on D/W/M, RSI, relative volume, recent setups, 90-day sparkline) with one-tap filters |
-| **Stock** | daily, weekly or monthly candlesticks with the automatic Elliott Wave count drawn on (wave labels, the alternate count dashed, Fibonacci target and invalidation lines) and an Elliott Wave Oscillator pane; 20/50/200-day averages, Supertrend, Bollinger bands, auto support/resistance, setup markers and the trailing stop; a lower pane for turnover, RSI, MACD, the stock's AI-score history or its strength vs NEPSE; side cards explaining the AI score, recent setups, the trend-template checklist and price levels |
-| **Sectors** | a relative rotation graph (sectors moving Improving → Leading → Weakening → Lagging against the average stock) and a sector table; tap a sector to screen its stocks |
-| **Market breadth** | the original breadth chart described below |
-| **How it decides** | the evidence: how the AI and 15 well-known methods have ranked NEPSE stocks out of sample, a trading check after costs, every setup's measured record, and the live record of past suggestions |
+| **Today** | the market stance (0%, 33%, 67% or 100% in shares) with the three money-flow readings behind it and what would change it; what to do at the next open; the market in six numbers; the model portfolio (10 slots, buy price, stop, score now); the best-rated shares with the reasons behind each score |
+| **My portfolio** | enter what you own (kept in your browser only): for each holding sell / hold, its trailing stop, score and rating, how much to keep in shares at today's stance, and which shares fill your empty slots. Export/import as a file |
+| **Stocks** | every rated share in one sortable table: score, rating (Buy / Hold / Sell / Not rated), returns, distance from the 1-year high, turnover; filter by sector or rating |
+| **Stock** | candlesticks with 50/200-day averages, volume, the model portfolio's buys and sells and its stop; the score's history; why it scores what it does; the plan's past trades in it. Chart tools: reset, zoom, log scale, horizontal and trend lines, snapshot, full screen |
+| **Market** | NEPSE with the stance, the 10/15/20-session money flow with its 45%/55% lines, % of shares above their 50-day average; a sector table (tap a sector to list its shares) |
+| **Track record** | what Rs 1 lakh became under the plan, with the same picks always invested and in the NEPSE index; year by year; every trade; whether the stance and the score really worked; the live record (what the plan said each day, saved as it happened) |
+| **How it works** | the rules in plain words, how they were chosen, what to keep in mind |
 
-**Chart tools.** The Stock and Market breadth charts have a TradingView-style tool strip: **Reset** (zoom, scroll and price scale back to the default; also double-click the chart or press R), zoom in/out, **Latest** (also the » button that appears once you scroll back in time), candles / OHLC bars / line (Stock), log scale, **horizontal lines** and **trend lines** (the trend line shows the % change and the number of bars between its two points; points snap to the bar's open/high/low/close), undo / clear, a PNG snapshot and full screen. While the pointer is over a chart: + / − zoom, ← / → pan, End latest, L log, H / T draw, Ctrl+Z undo, F full screen, Esc cancel or leave. Lines are kept per stock and timeframe in your browser.
+### The rules
 
-The watchlist (☆), "since your last visit" and your chart lines live in your browser only (`localStorage`).
+`scripts/invest.py` is the whole engine; `scripts/build_site.py` runs it and
+writes the site's data.
 
-### Stock analysis and the AI score
+1. **How much to invest: the market stance.** *Money flow* is the share of
+   NEPSE's turnover that went into shares that closed up rather than down,
+   over the last 10, 15 and 20 sessions. Each reading turns **bullish above
+   55%** and **bearish below 45%**; in between it keeps its last state, so it
+   doesn't flip-flop. Invest one third for each bullish reading: 0%, 33%, 67%
+   or 100%.
+2. **Which shares: the score (0–100).** Shares are rated once they have 250
+   sessions of history, traded in the last week and trade at least Rs 10 lakh
+   a day (median; the least-traded quarter is left out). The score is the rank
+   of the average of two ranks: four plain readings (12-month trend skipping
+   the last month, sector strength, 50-day buying pressure, and size: smaller
+   shares have done better here) and a gradient-boosted tree model
+   (scikit-learn) that ranks the next 60 sessions' return from 27
+   price/turnover readings and 6 market readings. The model is refit **every
+   quarter, walk-forward**: each quarter is scored by a model trained only on
+   outcomes known before it (65-session gap), and today's scores come from the
+   same quarterly model, so the track record and today's list are made the
+   same way. The score averages the last four weekly readings (about a month),
+   so ratings don't flip from week to week. **Buy ≥ 80, Hold 50–79, Sell < 50.**
+3. **When to buy and sell: the model portfolio.** 10 slots of 10%, at most 2
+   shares per sector. Fill empty slots with the highest-scored Buy shares.
+   Every 20 sessions sell holdings rated Sell. Sell any share whose close falls
+   15% under its highest close since buying. When the stance drops, sell the
+   lowest-scored holdings first; when it rises, buy the top-rated.
 
-`scripts/build_screener.py` runs after each trading day (≈30 s). For every
-stock with 120+ sessions of history it computes the readings in
-`scripts/stock_features.py` — moving averages, the Minervini trend template,
-Weinstein stages, Supertrend, ADX, RSI, MACD, IBD-style relative strength,
-12-1 momentum, 52-week-high distance, Bollinger/Keltner squeeze,
-accumulation (up/down turnover, Chaikin money flow, OBV), pocket pivots,
-volatility contraction, sector strength — and detects 19 textbook setups.
+Decisions are made at the close and traded at the next session's open
+(at the close before 2018-02-19, when the stored open is not a real open),
+at 0.5% cost per buy or sell. Prices are adjusted for bonus and rights shares.
 
-The **AI score** (1–99) is a gradient-boosted tree model (scikit-learn,
-textbook settings) that ranks stocks by their expected return over the next
-20 sessions versus the average stock, from 35 of those readings, each turned
-into a within-day rank. It is retrained every day on all data since mid-2018.
-Its accuracy is measured **walk-forward**: each year since 2020 is scored by a
-model trained only on earlier years (with a 22-session gap), so the record on
-the site is out-of-sample. Every setup's verdict ("beat the market after" /
-"lagged" / "no consistent edge") is measured on NEPSE in two separate periods
-and counts only when both agree; returns are from the next day's open.
+### Track record (1 Jan 2017 – 4 Dec 2026, out of sample)
 
-What that found (2020 – Nov 2026, out of sample):
+| | Yearly growth | Worst fall | Rs 1 lakh became |
+|---|---|---|---|
+| **The plan** | **21.8%** | **−23.8%** | Rs 7.02 lakh |
+| Same picks, always fully invested | 12.9% | −53.2% | Rs 3.32 lakh |
+| NEPSE index | 6.0% | −43.3% | Rs 1.78 lakh |
 
-- The AI's rank correlation with the next 20 sessions was **0.078**, positive
-  in 5 of 7 years. Its best-rated tenth beat the average stock by about
-  **+1.0%** per 20 sessions; its worst-rated tenth lagged by about **−0.9%**.
-- Textbook trend and momentum ranks (RS rating, 12-1 momentum, trend template,
-  Supertrend, MACD, RSI …) were **near zero** on NEPSE. What carried
-  information: low volatility, smaller/less-traded shares, short-term
-  reversal, accumulation and sector strength.
-- Most textbook setups had **no consistent edge**. "Golden cross", "entered
-  stage 2" and "overbought (RSI > 80)" were followed by above-average returns
-  in both periods; "MACD bullish cross" and "Supertrend turned up" were
-  followed by *below*-average returns.
-- Trading the AI's top 10 every 20 sessions made 23.8% a year before costs but
-  **12.0% after 1% round-trip costs**, below the average stock's 18.9%; its
-  bottom 10 made −2.4%. The score is most useful as a filter (what to avoid,
-  what to look at), not as a trading system.
+- **Timing is the main source of the gain.** With the stance at 100% NEPSE
+  rose 2.5% on average over the next 20 sessions (up 58% of the time); with
+  it at 0% it rose 0.1%. The stance doesn't call tops and bottoms; it keeps
+  you out of most of the long falls (2016–2020, 2021–2023). The plan is in
+  shares about half the time and changes the stance about 20 times a year.
+- **The score's edge is real but modest.** Shares rated Buy beat the average
+  rated share over the next 60 sessions 52% of the time, by +2.6% on average;
+  shares rated Sell only 42% of the time (−1.1%). The rank correlation was
+  0.07 on average and negative in 2017, 2020 and 2025.
+- **It is wrong often.** 46% of the 462 trades made money; winners averaged
+  +17.9%, losers −5.5%. Typical hold: 20 sessions.
+- **Recent years are weaker.** 2017–2021: 33.6% a year; 2022 – now: 10.9% a
+  year (NEPSE 11.6% and 0.2% a year over the same stretches). 2025 was flat and 2026
+  is slightly down so far, behind always-invested in both.
+- **Not counted:** cash dividends and interest on idle cash (both would add),
+  capital-gains tax (7.5% for individuals on holdings under a year; would
+  subtract). Survivorship: only about 23 delisted shares are in the data.
 
-Each day's suggestions are appended to `data/picks-log.csv` (upserts the
-latest day only, like `signal-log.csv`), and the site scores them once 20
-sessions have passed: a live record nobody can tune after the fact.
+`data/plan-log.csv` records what the plan said each day (stance, money flow,
+holdings, orders, top 10), upserting only the latest day: a live record that
+hindsight can't touch. The site's *Track record* page shows it.
 
-It only sees prices and turnover — not earnings, dividends, interest rates or
-NRB policy. Past behaviour, not investment advice.
+### How the rules were chosen
 
-### Elliott Wave and deep research (run on your own computer)
+The study (2013 – Nov 2026, walk-forward, next-open prices, costs included)
+compared market-timing rules (money flow, breadth, moving averages, the
+McClellan oscillator), stock rankings (15 textbook methods, models with
+20/60/120-session targets), Elliott-wave counts and portfolio rules. What held
+up:
 
-`scripts/elliott.py` counts Elliott waves automatically on daily, weekly
-and monthly bars, the way the widely used auto-wave tools do: an ATR
-zigzag at three wave degrees, Elliott's hard rules (wave 2 never beyond
-the start of 1, wave 3 never the shortest, wave 4 never into wave 1's
-range), a Fibonacci fit score, the Elliott Wave Oscillator (5/35), and a
-primary plus an alternate count with targets and the invalidation level.
-The daily site build shows today's counts for every stock (cheap).
+- **Timing by money flow** raised the return and roughly halved the worst
+  fall for every way of picking shares we tried. Slower windows (20/40/60
+  sessions) fell much further (−37% to −43%).
+- **No single reading picks winners reliably on NEPSE**: momentum worked in
+  2013–2016 and stopped after 2018; low volatility helps in falls and hurts in
+  rallies. Blending plain readings with a model that knows the market's state
+  was steadier than any one of them. Quarterly refits ranked better than
+  yearly ones, and smoothing the score over a month raised the plan from
+  18.2% to 21.8% a year by cutting churn.
+- **Dropped:** Elliott waves, moving-average crossovers and most chart
+  patterns did not beat the average share out of sample; holds under a month
+  lost their edge to costs.
 
-`scripts/deep_research.py` is the heavy part and is **not** run by GitHub
-Actions. It reads every wave count point-in-time (no look-ahead; weekly
-and monthly from completed bars only), adds Elder's triple screen,
-Weinstein's 30-week stage, Faber's 10-month rule and weekly/monthly
-oscillators, and fits a grid of gradient-boosted tree (scikit-learn and
-LightGBM) and ridge models for 20, 60 and 120 sessions. Each year from
-2020 on is predicted by models trained only on earlier data, and even
-the choice of model setting and input set is made from earlier years
-only. It reports the probability of backtest overfitting (CSCV) and the
-deflated Sharpe ratio, and writes `data/deep/` (the site's *Home* list and
-its accuracy scorecard, the *Deep research* view, `REPORT.md`, and a
-forward-test log).
+`python scripts/plan_study.py` re-checks the choices by moving one rule at a
+time (about 3 minutes; prints a report, writes nothing):
+
+| Change one rule (all else as the plan) | Yearly growth | Worst fall | 2017–21 | 2022 – now |
+|---|---|---|---|---|
+| **The plan as it is** | **21.8%** | **−23.8%** | **33.6%** | **10.9%** |
+| Always fully invested (no stance) | 12.9% | −53.2% | 18.7% | 6.9% |
+| Money-flow band 53% / 47% | 22.0% | −20.0% | 31.0% | 13.5% |
+| Money-flow band 58% / 42% | 21.7% | −27.2% | 31.1% | 13.0% |
+| Faster windows 5/10/15 sessions | 18.9% | −23.3% | 29.3% | 9.3% |
+| Slower windows 20/40/60 sessions | 13.6% | −41.3% | 22.3% | 5.5% |
+| Score = the four readings only | 16.2% | −38.2% | 30.0% | 3.6% |
+| Score = the model only | 13.1% | −24.1% | 19.4% | 7.2% |
+| Score not smoothed / smoothed over 8 weeks | 18.2% / 18.7% | −26.3% / −25.4% | 28.1% / 27.7% | 9.0% / 10.1% |
+| Trailing stop 10% / 20% / none | 18.3% / 20.7% / 19.7% | −22.2% / −23.3% / −24.0% | | |
+| Review every 10 / 40 sessions | 21.5% / 20.9% | −22.1% / −23.8% | | |
+| Buy at score ≥ 70 / ≥ 90 | 21.2% / 18.5% | −24.0% / −21.5% | | |
+| 5 slots of 20% | 26.0% | −22.1% | 35.0% | 17.4% |
+| 15 slots | 17.0% | −17.6% | 24.6% | 9.8% |
+| No sector limit | 27.8% | −23.2% | 37.4% | 18.9% |
+| At most 1 per sector | 17.0% | −17.5% | 25.3% | 9.4% |
+| Cost 1% per buy or sell (double) | 16.1% | −28.3% | 27.4% | 5.8% |
+
+Reading it: the stance settings sit in a flat region (any 10/15/20 band gives
+about 22%; only slower windows clearly hurt), and both halves of the period
+agree. The score needs both halves of its blend. The one-month smoothing is
+the most fitted choice: no smoothing and two months both gave about 18–19%.
+The two rules that *cost* return are the diversification rules: 5 slots or no
+sector limit did better in both halves with a similar worst fall. The plan
+keeps 10 slots and at most 2 per sector on purpose, because a concentrated
+book's result rests on a few shares or one sector; it was not re-tuned to the
+best row of this table (that would be hindsight).
+
+### Build it yourself
 
 ```bash
-pip install -r scripts/requirements.txt lightgbm
-python scripts/deep_research.py --log          # full: ~10 min on 4 cores, faster on a Mac with more
-python scripts/deep_research.py --quick        # small grid, ~1.5 min
-python scripts/deep_research.py --jobs 32      # an HPC node: one worker per core
-git add data/deep && git commit -m "Deep research run" && git push   # the site redeploys
+pip install -r scripts/requirements.txt
+python scripts/build_site.py            # ~1 min: writes _site/ (add --log to record today's plan)
+python -m http.server -d _site          # open http://localhost:8000
 ```
 
-Re-run it when you are ready to switch to a new list (the list is meant
-to be held 3 months), or weekly if you add new money; the site says how
-old the run is. What the Dec 2026 runs found (out of sample):
-
-- **The buy list (Home):** the 10 highest-conviction shares trading at
-  least 5 lakh a day, at most 2 per sector, held 60 sessions. This rule
-  was chosen from 48 list rules on its 2020–22 results only. Per pick,
-  48 in 100 beat the average share over the 3 months (a random share: 44)
-  and 20 in 100 lost more than 10% (random: 24). Rs 1 lakh from 2020 became
-  Rs 3.1 lakh vs Rs 2.6 lakh in the average share and Rs 2.0 lakh in the
-  NEPSE index, with a smaller worst fall (−29% vs −38%). Most of that edge
-  came in 2020–22; since 2023 it is close to even with the average share
-  (about +1 point a year). Deflated Sharpe 0.52: not convincing.
-- **The ranking is real and best at spotting losers:** the lowest-rated
-  tenth beat the average share only 35 times in 100, the highest 49.
-- **What hurt:** the first list rule (1-month hold, only shares trading
-  25 lakh+ a day, 2 per sector) trailed the average share. One-month
-  holds lose to trading costs and a sector cap; the edge sits partly in
-  less-traded shares.
-- **Elliott Wave as a trading rule did not work on NEPSE.** Buying each
-  bullish count at the next open and selling at its Fibonacci target, its
-  invalidation level or a time limit lagged the average stock in every
-  timeframe and state tested. Almost no wave state was followed by what
-  the textbook says in both 2018–21 and 2022–26.
-- **Wave states added nothing as model inputs**; the weekly/monthly
-  readings did (mostly as mean reversion: stocks far above their weekly
-  and monthly averages tended to lag).
-- Costs are 1% per round trip; capital gains tax is not included.
-
-See `data/deep/REPORT.md` for the current numbers.
-
-### Market breadth chart
-
-A trading-style chart of the NEPSE index (candlesticks, volume, moving averages),
-the Advance/Decline line and daily advancers vs decliners, with the three
-panes scrolled, zoomed and crosshaired together (mouse wheel / pinch to zoom,
-drag to pan). You can:
-
-- turn **mutual funds** and **debentures** on or off: the breadth numbers,
-  the AD line, the stat tiles and the CSV download are all recomputed
-- pick the moving averages drawn on the price and AD-line panes: tap the
-  3 / 5 / 7 / 10 / 20 / 50-day presets or type any number of days (2–1000)
-  and press *Add*; up to 3 at once, calculated in the browser over trading
-  days, and included in the CSV download
-- switch the price pane from the NEPSE index to any company symbol
-- jump to 1M / 3M / 6M / 1Y / 3Y / 5Y / All, and share a view by URL
-  (e.g. `#mf=0&s=NABIL&r=3M&ma=3,5,7&p=flow&sig=ma:10:20&per=oos`)
-
-- switch the lower pane between advancers/decliners, the **McClellan
-  oscillator** and **money flow** (10-day share of turnover in rising stocks)
-- use the **Sectors** table: each sector's advancers/decliners today, the
-  average stock's return over 1D/1W/1M/3M/1Y (equal-weight, adjusted) and
-  % above its 50-day average; tick sectors, or press *only*, to make the whole
-  page (AD line, lower pane, score, signals) count just those shares
-- switch the lower pane to **% above 50-day MA**, **52-week highs/lows** or
-  **average stock vs NEPSE** (equal-weight ÷ index: falling means a few big
-  shares are carrying the index)
-- read the **Breadth signals** section: a live 0–5 breadth score, what NEPSE
-  did after each score historically, and a **crossover check** that marks
-  AD-line crossovers (AD × MA *n*, or MA *a* × MA *b*) on the chart and shows
-  NEPSE's average move and hit rate over the next 5 and 20 days, for
-  2013–2019 vs since 2020. The same check works on the **price chart**: pick
-  "NABIL × MA20" or "NABIL MA10 × MA20" and it marks those crosses on the
-  candles and shows what NABIL itself did next
-- **backtest a rule**: tick any mix of conditions (money flow above X%, score
-  at least N, AD line above its MA, AD MA crossover, McClellan above 0,
-  summation rising, NEPSE above its MA), set the trading cost, and compare
-  the result with buy-and-hold since 2013, for 2013–2019 and since 2020:
-  return a year, worst drawdown, time in the market, trades a year, an
-  equity curve and a drawdown chart, plus whether the rule is in or out today
-
-### What the data says (study of 2013 – Nov 2026)
-
-`python scripts/signal_study.py` reproduces all of this. Each result is checked
-on 2013–2019 and on 2020–2026 separately, with returns measured from the
-*next* day's open (NEPSE's opening gap already absorbs most of the previous
-day's follow-through, so close-to-close tests overstate any edge).
-
-- **The market decider:** day to day, NEPSE goes where most stocks go. Net %
-  advancing explains ~77% of daily index moves. Looking ahead, the best single
-  guide is *money flow*, the 10-day share of turnover in rising stocks. It beat
-  the index's own momentum at predicting the next week (rank correlation 0.18 /
-  0.12 vs 0.16 / 0.03).
-- **Crossovers that held up in both periods:** AD line × its 10-day MA
-  (bullish crosses beat bearish ones by 0.6% / 0.7% over the next week) and
-  the AD line's 10-day × 20-day MA (1.9% / 3.2% over the next 20 days). Rules on
-  the 50-day MA stopped working after 2020. 10 and 20 are now the default lines.
-- **Bearish signals are the louder warning since 2020:** after the AD line falls
-  below its 7-day MA, NEPSE was higher a week later only 33% of the time (vs 48%
-  normally).
-- **Breadth is a risk filter, not a return booster:** after costs no rule clearly
-  beat buy-and-hold by much, but holding only while money flow is above 50%
-  matched it (15.1% / 13.0% a year vs 12.2% / 13.7%) while invested about half
-  the time, with roughly half the worst drawdown (−19% / −26% vs −42% / −43%).
-- **Textbook divergences fail here:** NEPSE highs without AD-line confirmation
-  were followed by *above*-average returns. Breadth thrusts and washouts weren't
-  reliable turning points either. NEPSE behaves like a momentum market.
-- **Slower participation readings faded after 2020:** % of stocks above their
-  50-day average and 52-week highs minus lows predicted the next week before
-  2020 (0.13) but not since (0.03); average stock vs NEPSE never did. They are
-  shown as context, not used in the score.
-- **Mutual funds don't change the signals** (< 0.01 difference); excluding them
-  is cleaner, not more predictive.
-- **Limits:** the best reading explains only ~1–4% of next-week variation. The big
-  cycles are liquidity-driven (interest rates, NRB margin rules), which isn't in
-  this data; a liquidity series is the natural next thing to add.
-
-Mutual funds trade near their NPR 10 face value and debentures near NPR
-1,000, so `scripts/securities.py` classifies them automatically (newly listed
-funds are picked up without editing a list); the result is written to
-`data/security-types.csv`.
-
-**Price-change data repair.** Before 2018-02-19 the CSVs' `per_change` is
-often a placeholder 0 although the price moved (up to ~27% of rows in
-2016–17), which made breadth count those days as "unchanged". Every breadth
-calculation therefore goes through `scripts/price_changes.py`: close-to-close
-change for that era (moves beyond the then ±10% limit are bonus/rights
-adjustments and are skipped), ShareSansar's own `per_change` afterwards (it is
-already measured against the adjusted previous close), and listing days
-skipped. Company charts on the site are back-adjusted for bonus/rights issues
-by default (untick *Adjusted* to see raw prices).
-
 The site is rebuilt and deployed by `.github/workflows/update-breadth-chart.yml`
-every time the daily price scraper finishes. The scraper's first run is at
-15:15 Nepal time, right after NEPSE's 15:00 close, so the chart is current
-shortly after each trading day ends. The page source lives in `site/`;
-`python scripts/build_site.py && python scripts/build_screener.py` builds it
-into `_site/` (open it with `python -m http.server -d _site`).
-
-**Keeping it running.** `data-freshness-check` runs at 17:45 and 20:45
-Nepal time. If ShareSansar shows a newer trading day than the data here, it
-re-runs the scraper and opens a GitHub issue (label `data-alarm`, which emails
-you), then closes that issue once the data catches up. The page header shows
-"Data through …" and turns amber when no new trading day has arrived for
-more than four days. Each evening `scripts/log_signals.py` also records that
-day's breadth score and crossovers in `data/signal-log.csv`, building a
-forward-tested track record that hindsight can't touch.
+every time the daily price scraper finishes. `data-freshness-check` runs twice
+each evening: if ShareSansar shows a newer trading day than the data here, it
+re-runs the scraper and opens a GitHub issue (label `data-alarm`), then closes
+it once the data catches up. The page warns when the data is more than four
+days old.
 
 **One-time setup:** in the repository's *Settings → Pages*, set **Source** to
 **GitHub Actions**. After that, deployments are automatic.
+
+The earlier analysis site (breadth backtester, AI screener, Elliott-wave deep
+research) was replaced by this plan in Dec 2026; its forward-test logs are kept
+unchanged in `data/archive/`, and its code is in the git history.
+
+This is a rules-based study of past prices and turnover, not investment
+advice. It doesn't see earnings, dividends, news, interest rates or NRB policy.
 
 ## Market breadth (advancers/decliners, AD Line, NEPSE index)
 

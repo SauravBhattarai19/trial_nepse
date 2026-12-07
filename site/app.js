@@ -1,1338 +1,759 @@
-/* NEPSE market breadth - interactive chart.
- *
- * data/market.json (built by scripts/build_site.py) holds one shared date
- * axis, the NEPSE index OHLC and, per security type, daily advancer /
- * decliner / unchanged counts. Breadth and the AD line are recomputed here
- * whenever mutual funds or debentures are toggled.
- *
- * Three stacked Lightweight Charts share that date axis: every series gets a
- * point (or whitespace) on every date, so logical indexes line up and the
- * panes can be scrolled, zoomed and crosshaired together.
- *
- * The "Breadth signals" section is computed here too, from the same data:
- * a 0-5 breadth score, AD-line crossover markers and what NEPSE did after
- * them. Returns are measured from the NEXT day's open (see fwd()), matching
- * scripts/signal_study.py, which holds the research behind these choices.
- */
+// NEPSE Plan: the whole front end. Reads data/plan.json (built by
+// scripts/build_site.py), data/market.json and data/s/<SYM>.json on demand.
+// Views: #today #portfolio #stocks #stock/<SYM> #market #record #how
 (function () {
   "use strict";
-  const LC = window.LightweightCharts;
   const $ = (id) => document.getElementById(id);
-
-  const TYPE_LABEL = { equity: "Stock", mutual_fund: "Mutual fund", debenture: "Debenture" };
-  const RANGE_MONTHS = { "1M": 1, "3M": 3, "6M": 6, "1Y": 12, "3Y": 36, "5Y": 60 };
-
-  const MA_PRESETS = [3, 5, 7, 10, 20, 50];
-  const MA_DEFAULT = [10, 20];   // the pair that held up best in scripts/signal_study.py
-  const MA_MAX = 3;          // at most 3 lines: no 4-colour set stays distinguishable in every combination
-  const MA_MIN_DAYS = 2, MA_MAX_DAYS = 1000;
-
-  const PANES = ["breadth", "mcclellan", "flow", "above50", "hilo", "rs"];
-  const BKEYS = ["a", "d", "u", "ut", "dt", "ab", "el", "hi", "lo", "se", "ne"];
-  const PERIODS = {
-    all: { from: "2013-01-01", to: "9999", label: "since 2013" },
-    is: { from: "2013-01-01", to: "2020-01-01", label: "2013–2019" },
-    oos: { from: "2020-01-01", to: "9999", label: "since 2020" },
-  };
-
-  const state = {
-    mf: true, deb: true, adLine: true, symbol: "NEPSE", range: "1Y", mas: MA_DEFAULT.slice(), adj: true,
-    pane: "breadth", sig: null /* null = default for the active MAs */, period: "all",
-    sec: null,   // null = every sector; otherwise the list of sectors counted in breadth
-  };
-  const maSlot = new Map();  // period -> colour slot 0..2; a line keeps its colour while it is on
-  let data = null;          // market.json
-  let dates = [];           // shared axis, "YYYY-MM-DD"
-  let breadth = null;       // {a, d, u, net, ad, mco, flow10, pctAdv10, score, ...}
-  let price = null;         // {o, h, l, c, t, prev, label, kind, maCache}
-  let typeOf = {};          // symbol -> type
-  const companyCache = new Map();
-  let charts, series, flowMid, tools;
-
-  // ---------- state <-> URL hash ----------
-  function readHash() {
-    const p = new URLSearchParams(location.hash.slice(1));
-    if (p.get("mf") === "0") state.mf = false;
-    if (p.get("adj") === "0") state.adj = false;
-    if (p.get("deb") === "0") state.deb = false;
-    if (p.get("adl") === "0") state.adLine = false;
-    if (p.get("s")) state.symbol = p.get("s").toUpperCase();
-    if (p.get("r") && (RANGE_MONTHS[p.get("r")] || p.get("r") === "ALL")) state.range = p.get("r");
-    if (PANES.includes(p.get("p"))) state.pane = p.get("p");
-    if (p.get("sec")) state.sec = p.get("sec").split("|");
-    if (p.get("sig")) state.sig = p.get("sig");
-    if (PERIODS[p.get("per")]) state.period = p.get("per");
-    if (p.has("ma")) {
-      const ns = p.get("ma").split(",").map(Number).filter(validDays);
-      state.mas = [...new Set(ns)].slice(0, MA_MAX);
-    }
-  }
-  const validDays = (n) => Number.isInteger(n) && n >= MA_MIN_DAYS && n <= MA_MAX_DAYS;
-  function writeHash() {
-    const p = new URLSearchParams();
-    // screener.js owns the view keys; keep them when this chart rewrites the hash
-    const cur = new URLSearchParams(location.hash.slice(1));
-    for (const k of ["v", "q"]) if (cur.has(k)) p.set(k, cur.get(k));
-    if (!state.mf) p.set("mf", "0");
-    if (!state.deb) p.set("deb", "0");
-    if (!state.adLine) p.set("adl", "0");
-    if (state.symbol !== "NEPSE") p.set("s", state.symbol);
-    if (!state.adj) p.set("adj", "0");
-    if (state.range !== "1Y") p.set("r", state.range);
-    const mas = state.mas.slice().sort((x, y) => x - y).join(",");
-    if (mas !== MA_DEFAULT.join(",")) p.set("ma", mas || "0");
-    if (state.pane !== "breadth") p.set("p", state.pane);
-    if (state.sec) p.set("sec", state.sec.join("|"));
-    if (state.sig && state.sig !== defaultSig()) p.set("sig", state.sig);
-    if (state.period !== "all") p.set("per", state.period);
-    const h = p.toString().replace(/%2C/g, ",").replace(/%3A/g, ":").replace(/%7C/g, "|");
-    history.replaceState(null, "", h ? "#" + h : location.pathname + location.search);
-  }
-
-  // ---------- formatting ----------
-  const nf2 = new Intl.NumberFormat("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
-  const nf0 = new Intl.NumberFormat("en-US", { maximumFractionDigits: 0 });
-  const fmt = (v) => (v == null || !isFinite(v) ? "–" : nf2.format(v));
-  const fmtInt = (v) => (v == null || !isFinite(v) ? "–" : nf0.format(v));
-  const signed = (v, f = fmt) => (v == null || !isFinite(v) ? "–" : (v > 0 ? "+" : v < 0 ? "−" : "") + f(Math.abs(v)));
-  const cls = (v) => (v > 0 ? "pos" : v < 0 ? "neg" : "");
-  function npr(v) { // Nepali units: lakh = 1e5, crore = 1e7, arba = 1e9
-    if (v == null || !isFinite(v)) return "–";
-    if (v >= 1e9) return nf2.format(v / 1e9) + " Arba";
-    if (v >= 1e7) return nf2.format(v / 1e7) + " Cr";
-    if (v >= 1e5) return nf2.format(v / 1e5) + " Lakh";
-    return nf0.format(v);
-  }
-  const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
-
-  // ---------- math ----------
-  function sma(values, n) {
-    const out = new Array(values.length).fill(null);
-    const win = [];
-    let sum = 0;
-    for (let i = 0; i < values.length; i++) {
-      const v = values[i];
-      if (v == null) continue;          // skip non-trading days for this security
-      win.push(v); sum += v;
-      if (win.length > n) sum -= win.shift();
-      if (win.length === n) out[i] = sum / n;
-    }
-    return out;
-  }
-  // moving average of `values`, computed once per period and cached on `owner`
-  function maOf(owner, values, n) {
-    if (!owner.maCache) owner.maCache = new Map();
-    if (!owner.maCache.has(n)) owner.maCache.set(n, sma(values, n));
-    return owner.maCache.get(n);
-  }
-
-  // Breadth universe: every ordinary share plus mutual funds / debentures if their
-  // chips are on; or, with a sector filter, only the chosen sectors' shares.
-  // Sector arrays start at data.sector_offset (2011).
-  function universeGroups() {
-    if (state.sec != null) return state.sec.filter((x) => data.sectors[x]).map((x) => [data.sectors[x], data.sector_offset]);
-    const out = [[data.breadth.equity, 0]];
-    if (state.mf) out.push([data.breadth.mutual_fund, 0]);
-    if (state.deb) out.push([data.breadth.debenture, 0]);
-    return out;
-  }
-
-  function computeBreadth() {
-    const n = dates.length;
-    const b = {};
-    for (const k of BKEYS) b[k] = new Array(n).fill(0);
-    for (const [g, off] of universeGroups()) {
-      for (const k of BKEYS) {
-        const src = g[k], dst = b[k];
-        for (let j = 0; j < src.length; j++) dst[j + off] += src[j];
-      }
-    }
-    b.net = b.a.map((x, i) => x - b.d[i]);
-    b.ad = [];
-    let run = 0;
-    for (const x of b.net) { run += x; b.ad.push(run); }
-    breadth = b;
-    computeIndicators(breadth);
-  }
-
-  // EMA that carries its last value across days with no reading (pandas ewm, adjust=False)
-  function ema(values, span) {
-    const k = 2 / (span + 1), out = new Array(values.length).fill(null);
-    let e = null;
-    for (let i = 0; i < values.length; i++) {
-      const v = values[i];
-      if (v != null) e = e == null ? v : k * v + (1 - k) * e;
-      out[i] = e;
-    }
-    return out;
-  }
-
-  /* Breadth indicators and the 0-5 score (same definitions as scripts/signal_study.py):
-   *   AD line above its 10-day MA
-   *   McClellan oscillator > 0   EMA19 - EMA39 of (A-D)/(A+D) x 1000, i.e. ratio-adjusted,
-   *                              so it is comparable between 2013 (~45 stocks) and today (~300)
-   *   10-day % advancing > 50%   EMA10 of A/(A+D)
-   *   10-day money flow > 50%    EMA10 of the share of turnover traded in rising stocks
-   *   Summation index rising     running total of the McClellan oscillator, up over 5 days */
-  function computeIndicators(b) {
-    const n = b.a.length;
-    const ratio = b.a.map((x, i) => (x + b.d[i] ? ((x - b.d[i]) / (x + b.d[i])) * 1000 : null));
-    b.ratio = ratio;
-    b.mco = mcoFor(b, 19, 39);   // the score always uses the classic 19/39 oscillator
-    b.msi = [];
-    let s = 0;
-    for (const x of b.mco) { if (x != null) s += x; b.msi.push(s); }
-    b.pctAdv10 = ema(b.a.map((x, i) => (x + b.d[i] ? x / (x + b.d[i]) : null)), 10);
-    b.flow = b.ut.map((x, i) => (x + b.dt[i] > 0 ? x / (x + b.dt[i]) : null));
-    b.flow10 = ema(b.flow, 10);
-    // participation readings (context only: they predicted well before 2020 but not since)
-    b.above50 = b.el.map((e, i) => (e >= 10 ? (b.ab[i] / e) * 100 : null));
-    // equal-weight "average stock" level and its strength relative to NEPSE
-    b.ew = [];
-    let lvl = 1;
-    for (let i = 0; i < n; i++) { if (b.ne[i] > 0) lvl *= 1 + b.se[i] / b.ne[i] / 100; b.ew.push(lvl); }
-    const ix = data.index.c;
-    let lastC = null, lastI = -1;
-    for (let i = n - 1; i >= 0; i--) if (ix[i] != null) { lastC = ix[i]; lastI = i; break; }
-    const rsEnd = lastI >= 0 ? b.ew[lastI] / lastC : 1;
-    b.rs = b.ew.map((e, i) => (ix[i] == null || b.ne[i] === 0 ? null : (e / ix[i] / rsEnd) * 100));   // = 100 on the last day
-    const ma10 = maOf(b, b.ad, 10);
-    b.comp = [];
-    b.score = new Array(n).fill(null);
-    for (let i = 0; i < n; i++) {
-      if (ma10[i] == null || b.mco[i] == null || b.flow10[i] == null || i < 5) continue;
-      const c = [b.ad[i] > ma10[i], b.mco[i] > 0, b.pctAdv10[i] > 0.5, b.flow10[i] > 0.5, b.msi[i] - b.msi[i - 5] > 0];
-      b.comp[i] = c;
-      b.score[i] = c.filter(Boolean).length;
-    }
-  }
-
-  // McClellan-style oscillator for any pair: EMA(fast) - EMA(slow) of net % advancing (x1000).
-  // The lower pane and the crossover check use the user's two shortest moving averages
-  // (classic 19/39 when fewer than two are on); cached per pair like maOf().
-  function mcoFor(b, fast, slow) {
-    if (!b.oscCache) b.oscCache = new Map();
-    const key = fast + "/" + slow;
-    if (!b.oscCache.has(key)) {
-      const ef = ema(b.ratio, fast), es = ema(b.ratio, slow);
-      b.oscCache.set(key, ef.map((x, i) => (x == null ? null : x - es[i])));
-    }
-    return b.oscCache.get(key);
-  }
-  function mcPair() {
-    const ns = state.mas.slice().sort((x, y) => x - y);
-    return ns.length >= 2 ? [ns[0], ns[1]] : [19, 39];
-  }
-  const mcLive = () => mcoFor(breadth, ...mcPair());
-
-  // ---------- forward returns (tradeable: act at the next day's open) ----------
-  // Trading days of a price source ({o, c} arrays on the shared date axis: the NEPSE
-  // index or a company), and for each date the position of the next trading day.
-  function tradeDays(src) {
-    if (src._td) return src._td;
-    const days = [];
-    for (let i = 0; i < dates.length; i++) if (src.o[i] > 0 && src.c[i] > 0) days.push(i);
-    const after = new Int32Array(dates.length);
-    let k = 0;
-    for (let i = 0; i < dates.length; i++) {
-      while (k < days.length && days[k] <= i) k++;
-      after[i] = k;
-    }
-    Object.defineProperty(src, "_td", { value: { days, after }, enumerable: false });
-    return src._td;
-  }
-  let idxDays = [];
-  function buildForward() { idxDays = tradeDays(data.index).days; }
-  // % change of `src` (default NEPSE) from the open of its next trading day after `i`
-  // to the close h of its trading days after `i`
-  function fwd(i, h, src = data.index) {
-    const { days, after } = tradeDays(src);
-    const k = after[i];
-    if (k + h - 1 >= days.length) return null;
-    return (src.c[days[k + h - 1]] / src.o[days[k]] - 1) * 100;
-  }
-  function summarize(list, h, src = data.index) {
-    const v = [];
-    for (const i of list) { const r = fwd(i, h, src); if (r != null) v.push(r); }
-    if (!v.length) return { n: 0, avg: null, up: null };
-    return { n: v.length, avg: v.reduce((x, y) => x + y, 0) / v.length, up: (v.filter((x) => x > 0).length / v.length) * 100 };
-  }
-  const inPeriod = (i) => dates[i] >= PERIODS[state.period].from && dates[i] < PERIODS[state.period].to;
-
-  function priceFromIndex() {
-    const ix = data.index;
-    return finishPrice({ o: ix.o, h: ix.h, l: ix.l, c: ix.c, t: ix.t, label: "NEPSE Index", kind: null });
-  }
-  function finishPrice(p) {
-    p.prev = new Array(p.c.length).fill(null);   // previous close, for the change readout
-    let last = null;
-    for (let i = 0; i < p.c.length; i++) { p.prev[i] = last; if (p.c[i] != null) last = p.c[i]; }
-    return p;
-  }
-
-  // Effective daily % move of one row, same rule as scripts/price_changes.py:
-  // close-to-close up to 2018-02-18 (that era's per_change is often a placeholder 0)
-  // with moves beyond the old +-10% limit treated as bonus/rights adjustments
-  // (null), and ShareSansar's per_change afterwards (measured against the adjusted
-  // previous close).
-  const LEGACY_END = "2018-02-18";
-  function effChange(date, close, prevClose, perChange) {
-    if (prevClose == null) return null;
-    const ret = (close / prevClose - 1) * 100;
-    if (date <= LEGACY_END) return Math.abs(ret) <= 10.5 ? ret : null;
-    return perChange;
-  }
-
-  async function loadCompany(symbol) {
-    const key = symbol + (state.adj ? "|adj" : "|raw");
-    if (companyCache.has(key)) return companyCache.get(key);
-    const res = await fetch("data/company-wise/" + encodeURIComponent(symbol) + ".csv");
-    if (!res.ok) throw new Error("No data file for " + symbol);
-    const lines = (await res.text()).trim().split(/\r?\n/);
-    const head = lines.shift().split(",");
-    const col = (name) => head.indexOf(name);
-    const iD = col("published_date"), iO = col("open"), iH = col("high"), iL = col("low"), iC = col("close"),
-      iT = col("traded_amount"), iP = col("per_change");
-    const num = (s) => { const v = parseFloat(s); return isFinite(v) ? v : null; };
-    const rows = [];
-    for (const line of lines) {
-      const f = line.split(",");
-      const c = num(f[iC]);
-      if (c == null || c <= 0) continue;  // unlisted/suspended placeholder rows
-      rows.push({ d: f[iD], o: num(f[iO]) || c, h: num(f[iH]) || c, l: num(f[iL]) || c, c, t: num(f[iT]), pc: num(f[iP]) });
-    }
-    // One row per date, in date order (the last row of a repeated date wins), as
-    // scripts/securities.py load_companies does; the adjustment walks neighbours.
-    rows.sort((a, b) => (a.d < b.d ? -1 : a.d > b.d ? 1 : 0));
-    for (let k = rows.length - 2; k >= 0; k--) if (rows[k].d === rows[k + 1].d) rows.splice(k, 1);
-    // Back-adjust for bonus/rights issues: where the raw close-to-close move differs
-    // from the effective move, scale every earlier price by the ratio, so charts and
-    // moving averages don't show a fake crash on book-closure days.
-    const factor = new Array(rows.length).fill(1);
-    let adjusted = 0;
-    if (state.adj) {
-      let cum = 1;
-      for (let k = rows.length - 1; k >= 1; k--) {
-        factor[k] = cum;
-        const raw = rows[k].c / rows[k - 1].c;
-        const eff = effChange(rows[k].d, rows[k].c, rows[k - 1].c, rows[k].pc);
-        const real = 1 + (eff == null ? 0 : eff) / 100;
-        if (Math.abs(raw - real) > 0.002 && real > 0) { cum *= raw / real; adjusted++; }
-      }
-      if (rows.length) factor[0] = cum;
-    }
-    const pos = new Map(dates.map((d, i) => [d, i]));
-    const n = dates.length;
-    const p = { o: new Array(n).fill(null), h: new Array(n).fill(null), l: new Array(n).fill(null), c: new Array(n).fill(null), t: new Array(n).fill(null) };
-    rows.forEach((r, k) => {
-      const i = pos.get(r.d);
-      if (i === undefined) return;
-      const m = factor[k];
-      p.o[i] = r.o * m; p.h[i] = r.h * m; p.l[i] = r.l * m; p.c[i] = r.c * m; p.t[i] = r.t;
-    });
-    p.label = symbol;
-    p.kind = typeOf[symbol];
-    p.adjusted = adjusted;
-    finishPrice(p);
-    companyCache.set(key, p);
-    return p;
-  }
-
-  // ---------- charts ----------
-  function theme() {
-    const s = getComputedStyle(document.documentElement);
-    const v = (n) => s.getPropertyValue(n).trim();
-    return {
-      surface: v("--surface"), grid: v("--grid"), border: v("--border"), muted: v("--muted"),
-      ink: v("--ink"), up: v("--up"), down: v("--down"), ma: [v("--ma1"), v("--ma2"), v("--ma3")],
-      ad: v("--ad"), vol: v("--vol"),
-    };
-  }
-
-  function chartOptions(t, showTime, intAxis, logo) {
-    return {
-      layout: {
-        attributionLogo: logo,
-        background: { type: "solid", color: t.surface },
-        textColor: t.muted,
-        fontSize: 11,
-        fontFamily: 'system-ui, -apple-system, "Segoe UI", Roboto, sans-serif',
-      },
-      grid: { vertLines: { color: t.grid }, horzLines: { color: t.grid } },
-      rightPriceScale: { borderColor: t.border, minimumWidth: 84, scaleMargins: { top: 0.16, bottom: 0.08 } },
-      timeScale: { borderColor: t.border, visible: showTime, rightOffset: 4, minBarSpacing: 0.02, timeVisible: false },
-      crosshair: {
-        mode: LC.CrosshairMode.Normal,
-        vertLine: { color: t.muted, labelBackgroundColor: t.ink },
-        horzLine: { color: t.muted, labelBackgroundColor: t.ink },
-      },
-      handleScroll: { vertTouchDrag: false },
-      localization: { priceFormatter: intAxis ? (p) => nf0.format(p) : (p) => nf2.format(p) },
-    };
-  }
-
-  function seriesOptions(t) {
-    return {
-      candles: {
-        upColor: "rgba(0,0,0,0)", borderUpColor: t.up, wickUpColor: t.up,   // hollow up candles
-        downColor: t.down, borderDownColor: t.down, wickDownColor: t.down,   // filled down candles
-        priceLineVisible: true, priceLineColor: t.muted, lastValueVisible: true,
-      },
-      volume: { color: t.vol, priceScaleId: "vol", priceFormat: { type: "volume" }, priceLineVisible: false, lastValueVisible: false },
-      ad: { color: t.ad, lineWidth: 2, priceLineVisible: false, lastValueVisible: true, priceFormat: { type: "price", precision: 0, minMove: 1 } },
-      adv: { color: t.up, priceLineVisible: false, lastValueVisible: false, priceFormat: { type: "price", precision: 0, minMove: 1 } },
-      dec: { color: t.down, priceLineVisible: false, lastValueVisible: false, priceFormat: { type: "price", precision: 0, minMove: 1 } },
-      mco: { priceLineVisible: false, lastValueVisible: true, priceFormat: { type: "price", precision: 0, minMove: 1 } },
-      flow: { color: t.ink, lineWidth: 2, priceLineVisible: false, lastValueVisible: true, priceFormat: { type: "price", precision: 0, minMove: 1 } },
-      above50: { color: t.ink, lineWidth: 2, priceLineVisible: false, lastValueVisible: true, priceFormat: { type: "price", precision: 0, minMove: 1 } },
-      hi: { color: t.up, priceLineVisible: false, lastValueVisible: false, priceFormat: { type: "price", precision: 0, minMove: 1 } },
-      lo: { color: t.down, priceLineVisible: false, lastValueVisible: false, priceFormat: { type: "price", precision: 0, minMove: 1 } },
-      rs: { color: t.ink, lineWidth: 2, priceLineVisible: false, lastValueVisible: true, priceFormat: { type: "price", precision: 1, minMove: 0.1 } },
-    };
-  }
-
-  function createCharts() {
-    const t = theme();
-    const so = seriesOptions(t);
-    const make = (id, showTime, intAxis, logo) => {
-      const el = $(id);
-      const c = LC.createChart(el, chartOptions(t, showTime, intAxis, logo));
-      c.resize(el.clientWidth, el.clientHeight);
-      return c;
-    };
-    charts = {
-      price: make("c-price", false, false, false),
-      ad: make("c-ad", false, true, false),
-      hist: make("c-hist", true, true, true),   // one TradingView attribution, bottom pane
-    };
-    // Size charts ourselves (not autoSize) so a resize can keep the visible
-    // date range instead of LC's default of keeping the bar spacing.
-    const ro = new ResizeObserver(() => {
-      const r = charts.price.timeScale().getVisibleLogicalRange();
-      for (const [name, c] of Object.entries(charts)) {
-        const el = $("c-" + name);
-        c.resize(el.clientWidth, el.clientHeight);
-      }
-      if (r) charts.price.timeScale().setVisibleLogicalRange(r);
-    });
-    ro.observe($("panes"));
-    window.nepseCharts = charts; // handy for debugging from the console
-    series = {
-      volume: charts.price.addHistogramSeries(so.volume),
-      candles: charts.price.addCandlestickSeries(so.candles),
-      ad: charts.ad.addLineSeries(so.ad),
-      adv: charts.hist.addHistogramSeries(so.adv),
-      dec: charts.hist.addHistogramSeries(so.dec),
-      mco: charts.hist.addHistogramSeries(so.mco),
-      flow: charts.hist.addLineSeries(so.flow),
-      above50: charts.hist.addLineSeries(so.above50),
-      hi: charts.hist.addHistogramSeries(so.hi),
-      lo: charts.hist.addHistogramSeries(so.lo),
-      rs: charts.hist.addLineSeries(so.rs),
-    };
-    const mid = (sr, price) => sr.createPriceLine({ price, color: t.muted, lineWidth: 1, lineStyle: LC.LineStyle.Dashed, axisLabelVisible: false, title: "" });
-    flowMid = [mid(series.flow, 50), mid(series.above50, 50), mid(series.rs, 100)];
-    charts.price.priceScale("vol").applyOptions({ scaleMargins: { top: 0.82, bottom: 0 } });
-    charts.hist.priceScale("right").applyOptions({ scaleMargins: { top: 0.18, bottom: 0.04 } });
-    // reset / zoom / latest / log / lines / snapshot / full screen strip (charttools.js)
-    tools = window.ChartTools && ChartTools.attach({
-      host: $("panes"), before: $("panes").firstElementChild, float: $("c-price").parentNode,
-      panes: ["price", "ad", "hist"].map((n) => ({ chart: charts[n], el: $("c-" + n) })),
-      main: () => series.candles,
-      times: () => dates,
-      reset: applyRange,
-      scales: ["right", "vol"],
-      key: () => "nepse-draw:market:" + state.symbol,
-      title: () => `${state.symbol} breadth ${dates[dates.length - 1] || ""}`,
-    });
-
-    const all = Object.values(charts);
-    // keep the three time axes in lockstep
-    let syncingRange = false;
-    for (const c of all) {
-      c.timeScale().subscribeVisibleLogicalRangeChange((r) => {
-        if (syncingRange || !r) return;
-        syncingRange = true;
-        for (const o of all) if (o !== c) o.timeScale().setVisibleLogicalRange(r);
-        syncingRange = false;
-      });
-    }
-    // shared crosshair + legends
-    const anchor = (name, i) => {
-      if (name === "price") return [series.candles, nearest(price.c, i)];
-      if (name === "ad") {
-        const m = adMaSeries();  // the raw line may be hidden; anchor on a visible line
-        return !state.adLine && m ? [m, maOf(breadth, breadth.ad, state.mas[0])[i]] : [series.ad, breadth.ad[i]];
-      }
-      if (state.pane === "mcclellan") return [series.mco, mcLive()[i]];
-      if (state.pane === "flow") return [series.flow, breadth.flow10[i] == null ? null : breadth.flow10[i] * 100];
-      if (state.pane === "above50") return [series.above50, breadth.above50[i]];
-      if (state.pane === "hilo") return [series.hi, breadth.hi[i]];
-      if (state.pane === "rs") return [series.rs, breadth.rs[i]];
-      return [series.adv, breadth.a[i]];
-    };
-    let syncingCross = false;
-    for (const [name, c] of Object.entries(charts)) {
-      c.subscribeCrosshairMove((p) => {
-        if (syncingCross) return;
-        syncingCross = true;
-        const i = p && p.time !== undefined && p.logical != null ? Math.round(p.logical) : null;
-        for (const [oname, o] of Object.entries(charts)) {
-          if (o === c) continue;
-          if (i == null || i < 0 || i >= dates.length) { o.clearCrosshairPosition(); continue; }
-          const [s, v] = anchor(oname, i);
-          if (v == null) o.clearCrosshairPosition();
-          else o.setCrosshairPosition(v, dates[i], s);
-        }
-        syncingCross = false;
-        renderLegends(i != null && i >= 0 && i < dates.length ? i : null);
-      });
-    }
-
-    const mq = window.matchMedia("(prefers-color-scheme: dark)");
-    (mq.addEventListener ? mq.addEventListener.bind(mq, "change") : mq.addListener.bind(mq))(applyTheme);
-  }
-
-  function nearest(arr, i) { // last available value at or before i
-    for (let j = i; j >= 0; j--) if (arr[j] != null) return arr[j];
-    return null;
-  }
-
-  function applyTheme() {
-    const t = theme();
-    charts.price.applyOptions(chartOptions(t, false, false, false));
-    charts.ad.applyOptions(chartOptions(t, false, true, false));
-    charts.hist.applyOptions(chartOptions(t, true, true, true));
-    const so = seriesOptions(t);
-    for (const k of Object.keys(series)) series[k].applyOptions(so[k]);
-    for (const m of flowMid) m.applyOptions({ color: t.muted });
-    setPane(state.pane);
-    applyAdLine();
-    setBreadthData();
-    renderMas();
-    renderSignals();
-    btApplyTheme();
-    renderTiles();
-    renderLegends(null);
-  }
-
-  function lineData(values) {
-    return dates.map((time, i) => (values[i] == null ? { time } : { time, value: values[i] }));
-  }
-
-  function setPriceData() {
-    const p = price;
-    if (tools) tools.unload();
-    series.candles.setData(dates.map((time, i) =>
-      p.c[i] == null || p.o[i] == null || p.h[i] == null || p.l[i] == null
-        ? { time }
-        : { time, open: p.o[i], high: Math.max(p.h[i], p.o[i], p.c[i]), low: Math.min(p.l[i], p.o[i], p.c[i]), close: p.c[i] }));
-    series.volume.setData(lineData(p.t));
-    if (tools) tools.load();
-  }
-
-  function setBreadthData() {
-    const b = breadth;
-    series.ad.setData(lineData(b.ad));
-    series.adv.setData(dates.map((time, i) => ({ time, value: b.a[i] })));
-    series.dec.setData(dates.map((time, i) => ({ time, value: -b.d[i] })));
-    setMcoData();
-    series.flow.setData(lineData(b.flow10.map((x) => (x == null ? null : x * 100))));
-    series.above50.setData(lineData(b.above50));
-    series.hi.setData(dates.map((time, i) => ({ time, value: b.hi[i] })));
-    series.lo.setData(dates.map((time, i) => ({ time, value: -b.lo[i] })));
-    series.rs.setData(lineData(b.rs));
-  }
-
-  function setMcoData() {
-    const t = theme(), m = mcLive();
-    series.mco.setData(dates.map((time, i) => (m[i] == null ? { time } : { time, value: m[i], color: m[i] >= 0 ? t.up : t.down })));
-  }
-
-  // First moving-average series on the AD pane (maSeries holds [chart, series] pairs in state.mas order).
-  function adMaSeries() {
-    const e = maSeries.find(([c]) => c === charts.ad);
-    return e ? e[1] : null;
-  }
-
-  function applyAdLine() {
-    series.ad.applyOptions({ visible: state.adLine });
-    $("t-adline").setAttribute("aria-pressed", String(state.adLine));
-  }
-
-  function setPane(mode) {
-    state.pane = mode;
-    series.adv.applyOptions({ visible: mode === "breadth" });
-    series.dec.applyOptions({ visible: mode === "breadth" });
-    series.mco.applyOptions({ visible: mode === "mcclellan" });
-    series.flow.applyOptions({ visible: mode === "flow" });
-    series.above50.applyOptions({ visible: mode === "above50" });
-    series.hi.applyOptions({ visible: mode === "hilo" });
-    series.lo.applyOptions({ visible: mode === "hilo" });
-    series.rs.applyOptions({ visible: mode === "rs" });
-    for (const btn of document.querySelectorAll("#panes-mode button")) btn.setAttribute("aria-pressed", String(btn.dataset.pane === mode));
-  }
-
-  // ---------- moving averages ----------
-  // One line on the price pane and one on the AD pane per active period.
-  // Lines are rebuilt from scratch on any change (at most 6 series).
-  let maSeries = [];
-  const maStyle = (slot) => (slot === 2 ? LC.LineStyle.Dashed : LC.LineStyle.Solid);
-
-  function assignSlots() {
-    for (const n of [...maSlot.keys()]) if (!state.mas.includes(n)) maSlot.delete(n);
-    for (const n of state.mas) {
-      if (maSlot.has(n)) continue;
-      const used = new Set(maSlot.values());
-      maSlot.set(n, [0, 1, 2].find((s) => !used.has(s)));
-    }
-  }
-
-  function renderMas() {
-    assignSlots();
-    for (const [chart, s] of maSeries) chart.removeSeries(s);
-    maSeries = [];
-    const t = theme();
-    for (const n of state.mas) {
-      const slot = maSlot.get(n);
-      const opts = {
-        color: t.ma[slot], lineWidth: 1.5, lineStyle: maStyle(slot),
-        priceLineVisible: false, lastValueVisible: false, crosshairMarkerVisible: false,
-      };
-      const ps = charts.price.addLineSeries(opts);
-      ps.setData(lineData(maOf(price, price.c, n)));
-      const as = charts.ad.addLineSeries(Object.assign({}, opts, { priceFormat: { type: "price", precision: 0, minMove: 1 } }));
-      as.setData(lineData(maOf(breadth, breadth.ad, n)));
-      maSeries.push([charts.price, ps], [charts.ad, as]);
-    }
-    renderMaControls();
-  }
-
-  function maSwatch(n) {
-    const slot = maSlot.get(n);
-    const c = theme().ma[slot];
-    const bg = slot === 2 ? `repeating-linear-gradient(90deg, ${c} 0 4px, transparent 4px 7px)` : c;
-    return `<span class="sw sw-line" style="background:${bg}"></span>`;
-  }
-
-  function renderMaControls() {
-    const full = state.mas.length >= MA_MAX;
-    const shown = [...new Set([...MA_PRESETS, ...state.mas])].sort((a, b) => a - b);
-    $("ma-chips").innerHTML = shown.map((n) => {
-      const on = state.mas.includes(n);
-      return `<button type="button" class="ma" data-n="${n}" aria-pressed="${on}"` +
-        (!on && full ? ` aria-disabled="true" title="Up to ${MA_MAX} at once"` : "") +
-        `>${on ? maSwatch(n) : ""}${n}</button>`;
-    }).join("");
-  }
-
-  function setMaMessage(text) { $("ma-msg").textContent = text || ""; }
-
-  function toggleMa(n, forceOn) {
-    const on = state.mas.includes(n);
-    if (on && !forceOn) {
-      state.mas = state.mas.filter((x) => x !== n);
-    } else if (!on) {
-      if (state.mas.length >= MA_MAX) {
-        setMaMessage(`Up to ${MA_MAX} moving averages at once. Turn one off first.`);
-        return;
-      }
-      state.mas = state.mas.concat(n);
-    }
-    setMaMessage("");
-    renderMas();
-    setMcoData();
-    renderSignals();
-    renderLegends(null);
-    writeHash();
-  }
-
-  // ---------- sectors ----------
-  const SECTOR_WINDOWS = [["1D", 1], ["1W", 5], ["1M", 21], ["3M", 63], ["1Y", 250]];
-  let sectorSort = { key: "1M", dir: -1 };
-  let sectorStats = null;
-
-  // Per-sector equal-weight returns etc. (independent of the breadth universe; computed once).
-  function buildSectorStats() {
-    const off = data.sector_offset, n = dates.length, last = n - 1;
-    const counts = {};
-    for (const [, kind, , sec] of data.securities) if (kind === "equity") counts[sec] = (counts[sec] || 0) + 1;
-    const lastIdx = idxDays.length - 1;
-    sectorStats = Object.entries(data.sectors).map(([name, g]) => {
-      const lvl = new Array(n).fill(null);
-      let L = 1;
-      for (let j = 0; j < g.se.length; j++) { if (g.ne[j] > 0) L *= 1 + g.se[j] / g.ne[j] / 100; lvl[j + off] = L; }
-      const ret = {};
-      for (const [k, w] of SECTOR_WINDOWS) {
-        const back = idxDays[lastIdx - w];
-        ret[k] = back != null && back >= off && lvl[back] ? (lvl[last] / lvl[back] - 1) * 100 : null;
-      }
-      const j = last - off;
-      return { name, n: counts[name] || 0, a: g.a[j], d: g.d[j], u: g.u[j], ret,
-        above50: g.el[j] >= 3 ? (g.ab[j] / g.el[j]) * 100 : null };
-    });
-  }
-
-  function renderSectors() {
-    if (!sectorStats) return;
-    const t = theme();
-    const on = (name) => state.sec == null || state.sec.includes(name);
-    const rows = sectorStats.slice().sort((x, y) => {
-      const k = sectorSort.key;
-      const vx = k === "name" ? x.name : k === "n" ? x.n : k === "above50" ? x.above50 : x.ret[k];
-      const vy = k === "name" ? y.name : k === "n" ? y.n : k === "above50" ? y.above50 : y.ret[k];
-      if (vx == null) return 1;
-      if (vy == null) return -1;
-      return (vx > vy ? 1 : vx < vy ? -1 : 0) * sectorSort.dir;
-    });
-    const heat = (v) => {
-      if (v == null) return "";
-      const a = Math.min(Math.abs(v) / 10, 1) * 0.35;
-      const rgb = v >= 0 ? t.up : t.down;
-      return ` style="background:color-mix(in srgb, ${rgb} ${Math.round(a * 100)}%, transparent)"`;
-    };
-    const head = (key, label) => `<th><button type="button" data-sort="${key}" class="sort${sectorSort.key === key ? " on" : ""}">${label}${sectorSort.key === key ? (sectorSort.dir < 0 ? " ↓" : " ↑") : ""}</button></th>`;
-    $("sector-table").innerHTML =
-      `<thead><tr><th class="ck"></th>${head("name", "Sector")}${head("n", "Stocks")}<th class="ad-h">Today ▲ / ▼</th>` +
-      SECTOR_WINDOWS.map(([k]) => head(k, k)).join("") + head("above50", "&gt; 50d MA") + `</tr></thead><tbody>` +
-      rows.map((r) => {
-        const tot = r.a + r.d;
-        const wa = tot ? (r.a / tot) * 100 : 0;
-        return `<tr class="${on(r.name) ? "" : "off"}">` +
-          `<td class="ck"><input type="checkbox" data-sec="${esc(r.name)}" ${on(r.name) ? "checked" : ""} aria-label="Count ${esc(r.name)} in breadth"></td>` +
-          `<td class="nm">${esc(r.name)} <button type="button" class="only" data-only="${esc(r.name)}">only</button></td>` +
-          `<td>${r.n}</td>` +
-          `<td class="adbar"><span class="split" title="${r.a} up, ${r.d} down, ${r.u} unchanged"><span class="sa" style="width:${wa}%"></span></span><span class="cnt">${r.a} / ${r.d}</span></td>` +
-          SECTOR_WINDOWS.map(([k]) => `<td class="${cls(r.ret[k])}"${heat(r.ret[k])}>${r.ret[k] == null ? "–" : signed(r.ret[k], (v) => v.toFixed(1)) + "%"}</td>`).join("") +
-          `<td>${r.above50 == null ? "–" : Math.round(r.above50) + "%"}</td></tr>`;
-      }).join("") + `</tbody>`;
-    const nOn = state.sec == null ? sectorStats.length : state.sec.length;
-    $("sector-note").textContent = state.sec == null ? "All sectors count in breadth." : `Breadth counts ${nOn} of ${sectorStats.length} sectors (the whole page follows this choice).`;
-    $("sec-all").disabled = state.sec == null;
-  }
-
-  function setSectors(list) {
-    const all = sectorStats.map((r) => r.name);
-    state.sec = !list || list.length === all.length ? null : list;
-    renderBreadthAll(true);
-    renderSectors();
-    writeHash();
-  }
-
-  // ---------- breadth signals ----------
-  const scoreWord = (s) => (s == null ? "" : s >= 4 ? "Bullish breadth" : s <= 1 ? "Bearish breadth" : "Mixed breadth");
-  // [name, reading when bullish, reading when bearish]
-  const COMP_TEXT = [
-    ["AD line vs its 10-day MA", "above: more stocks rising than falling lately", "below: more stocks falling than rising lately"],
-    ["McClellan oscillator (19/39)", "above 0: breadth momentum improving", "below 0: breadth momentum fading"],
-    ["10-day % advancing", "above 50%: most stocks rose over two weeks", "below 50%: most stocks fell over two weeks"],
-    ["10-day money flow", "above 50%: most turnover went into rising stocks", "below 50%: most turnover went into falling stocks"],
-    ["Summation index, 5 days", "rising: the slower breadth trend is up", "falling: the slower breadth trend is down"],
+  const LC = window.LightweightCharts;
+  const ESC = { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" };
+  const esc = (s) => String(s == null ? "" : s).replace(/[&<>"']/g, (c) => ESC[c]);
+  const css = (n) => getComputedStyle(document.documentElement).getPropertyValue(n).trim();
+  const fin = (x) => typeof x === "number" && isFinite(x);
+  const fmt = (x, d = 1) => (fin(x) ? x.toLocaleString("en-IN", { minimumFractionDigits: d, maximumFractionDigits: d }) : "–");
+  const sgn = (x, d = 1, unit = "%") => (fin(x) ? `<span class="${x > 0 ? "pos" : x < 0 ? "neg" : ""}">${x > 0 ? "+" : x < 0 ? "−" : ""}${fmt(Math.abs(x), d)}${unit}</span>` : "–");
+  const money = (x) => (fin(x) ? "Rs " + Math.round(x).toLocaleString("en-IN") : "–");
+  const fdate = (d) => { if (!d) return "–"; const t = new Date(d + "T00:00:00"); return isNaN(t) ? d : t.toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric" }); };
+  const badge = (r) => `<span class="badge ${esc(r || "").replace(/\s/g, "")}">${esc(r || "Not rated")}</span>`;
+  const scorebar = (s) => (fin(s) ? `<span class="scorebar"><i><b style="width:${s}%"></b></i><span>${Math.round(s)}</span></span>` : '<span class="hint">–</span>');
+  const symLink = (s) => `<a href="#stock/${encodeURIComponent(s)}">${esc(s)}</a>`;
+  const LEVEL = [
+    { name: "Stay in cash", line: "Hold no shares. Keep your money in cash (savings or a short fixed deposit) until money flow turns up again." },
+    { name: "Mostly cash", line: "Hold about 3 of 10 slots in shares (≈33%); keep the rest in cash." },
+    { name: "Mostly invested", line: "Hold about 7 of 10 slots in shares (≈67%); keep the rest in cash." },
+    { name: "Fully invested", line: "Hold all 10 slots in shares (10% of your money in each)." },
   ];
+  const WHY = { stop: "trailing stop", score: "score fell below 50", stance: "stance cut", unrated: "no longer rated" };
 
-  // Crossover choices follow the active moving averages: AD line x MA n, MA a x MA b, and the
-  // McClellan oscillator built on the two shortest of them crossing zero.
-  function sigOptions() {
-    const ns = state.mas.slice().sort((x, y) => x - y);
-    const out = ns.map((n) => ({ id: "ad:" + n, label: "AD line × MA" + n, a: null, b: n }));
-    for (let i = 0; i < ns.length; i++)
-      for (let j = i + 1; j < ns.length; j++) out.push({ id: `ma:${ns[i]}:${ns[j]}`, label: `MA${ns[i]} × MA${ns[j]}`, a: ns[i], b: ns[j] });
-    const [f, sl] = mcPair();
-    out.push({ id: "mco", label: `McClellan ${f}/${sl} × 0`, kind: "mco", a: f, b: sl });
-    for (const o of out) o.group = "AD line (breadth) — NEPSE afterwards";
-    // the same crossovers on the price chart (NEPSE or the chosen company)
-    const lab = price ? price.label : "Price";
-    const pg = `Price chart: ${lab} — ${lab} afterwards`;
-    for (const n of ns) out.push({ id: "p:" + n, label: `${lab} × MA${n}`, kind: "price", a: null, b: n, group: pg });
-    for (let i = 0; i < ns.length; i++)
-      for (let j = i + 1; j < ns.length; j++) out.push({ id: `pm:${ns[i]}:${ns[j]}`, label: `${lab} MA${ns[i]} × MA${ns[j]}`, kind: "price", a: ns[i], b: ns[j], group: pg });
-    return out;
+  let P = null;           // plan.json
+  let MKT = null;         // market.json (lazy)
+  const SHARES = {};      // data/s/<SYM>.json cache
+  let BY = {};            // symbol -> stocks row
+  let charts = [];        // live chart objects of the current view (destroyed on view change)
+
+  // ------------------------------------------------------------------ data
+  async function getJSON(url) {
+    const r = await fetch(url, { cache: "no-cache" });
+    if (!r.ok) throw new Error(url + ": " + r.status);
+    return r.json();
   }
-  function defaultSig() {
-    const o = sigOptions();
-    return (o.find((x) => x.id === "ad:10") || o[0] || { id: "off" }).id;
+  async function share(sym) {
+    if (!SHARES[sym]) SHARES[sym] = getJSON(`data/s/${encodeURIComponent(sym)}.json`).catch((e) => { delete SHARES[sym]; throw e; });
+    return SHARES[sym];
   }
-  function activeSig() {
-    if (state.sig === "off") return null;
-    const o = sigOptions();
-    return o.find((x) => x.id === state.sig) || o.find((x) => x.id === defaultSig()) || null;
+  async function market() { if (!MKT) MKT = await getJSON("data/market.json"); return MKT; }
+
+  // ------------------------------------------------------------------ theme
+  function setTheme(t) {
+    document.documentElement.dataset.theme = t;
+    try { localStorage.setItem("np-theme", t); } catch (e) { /* private mode */ }
+    route();
   }
-  function crossEvents(sg) {
-    const b = breadth;
-    let fast, slow;
-    if (sg.kind === "price") {
-      fast = sg.a == null ? price.c : maOf(price, price.c, sg.a);
-      slow = maOf(price, price.c, sg.b);
-    } else if (sg.kind === "mco") {
-      fast = mcoFor(b, sg.a, sg.b);
-      slow = fast.map((x) => (x == null ? null : 0));
-    } else {
-      fast = sg.a == null ? b.ad : maOf(b, b.ad, sg.a);
-      slow = maOf(b, b.ad, sg.b);
-    }
-    const up = [], dn = [];
-    let prev = null;
-    for (let i = 0; i < dates.length; i++) {
-      if (fast[i] == null || slow[i] == null) continue;
-      const st = fast[i] > slow[i];
-      if (prev !== null && st !== prev) (st ? up : dn).push(i);
-      prev = st;
-    }
-    return { up, dn, above: prev };
+  $("theme").addEventListener("click", () => {
+    const dark = matchMedia("(prefers-color-scheme: dark)").matches;
+    const cur = document.documentElement.dataset.theme || (dark ? "dark" : "light");
+    setTheme(cur === "dark" ? "light" : "dark");
+  });
+
+  // ------------------------------------------------------------------ charts
+  function chartOpts(extra) {
+    return Object.assign({
+      autoSize: true,
+      layout: { background: { color: css("--surface") }, textColor: css("--ink-2"), fontFamily: "system-ui, -apple-system, Segoe UI, Roboto, sans-serif", fontSize: 11 },
+      grid: { vertLines: { color: css("--grid") }, horzLines: { color: css("--grid") } },
+      rightPriceScale: { borderColor: css("--border") },
+      timeScale: { borderColor: css("--border"), rightOffset: 3, minBarSpacing: 0.2 },
+      crosshair: { mode: LC.CrosshairMode.Normal },
+      localization: { priceFormatter: (v) => fmt(v, Math.abs(v) >= 1000 ? 0 : 2) },
+    }, extra || {});
   }
-
-  function renderSignals() {
-    if (!breadth || !charts) return;
-    const t = theme(), b = breadth, last = dates.length - 1;
-    for (const btn of document.querySelectorAll("#sig-period button")) btn.setAttribute("aria-pressed", String(btn.dataset.period === state.period));
-    const per = PERIODS[state.period].label;
-
-    // score card
-    const sc = b.score[last], comp = b.comp[last] || [];
-    const vals = [
-      `${fmtInt(b.ad[last])} vs ${fmtInt(maOf(b, b.ad, 10)[last])}`,
-      signed(b.mco[last], fmtInt),
-      b.pctAdv10[last] == null ? "–" : Math.round(b.pctAdv10[last] * 100) + "%",
-      b.flow10[last] == null ? "–" : Math.round(b.flow10[last] * 100) + "%",
-      signed(b.msi[last] - b.msi[last - 5], fmtInt) + " in 5d",
-    ];
-    $("score-card").innerHTML =
-      `<div class="score-top"><div><div class="k">Breadth score · ${dates[last]}</div>` +
-      `<div class="score-big">${sc == null ? "–" : sc}<small>/5</small></div>` +
-      `<div class="score-word">${scoreWord(sc)}</div></div>` +
-      `<div class="meter" aria-hidden="true">${[0, 1, 2, 3, 4].map((k) => `<span class="${k < sc ? "on" : ""}"></span>`).join("")}</div></div>` +
-      `<ul class="comps">` + COMP_TEXT.map(([name, good, bad], k) =>
-        `<li class="${comp[k] ? "ok" : "bad"}"><span class="ic" aria-hidden="true">${comp[k] ? "▲" : "▼"}</span>` +
-        `<span class="cn">${name}<small>${comp[k] ? good : bad}</small></span>` +
-        `<span class="cv">${vals[k]}</span><span class="sr">${comp[k] ? "bullish" : "bearish"}</span></li>`).join("") + `</ul>`;
-
-    // what followed each score
-    const buckets = [0, 1, 2, 3, 4, 5].map(() => []);
-    for (let i = 0; i < dates.length; i++) if (b.score[i] != null && inPeriod(i) && data.index.c[i] != null) buckets[b.score[i]].push(i);
-    const rows = buckets.map((list, s) => Object.assign({ s }, summarize(list, 5), { m20: summarize(list, 20) }));
-    const maxAbs = Math.max(0.01, ...rows.map((r) => Math.abs(r.avg || 0)));
-    $("score-hist").innerHTML =
-      `<h3>What followed each score <small>${per}</small></h3>` +
-      `<p class="note">NEPSE over the next 5 trading days, from the next open.</p>` +
-      `<table class="bars"><thead><tr><th>Score</th><th class="bar-h">Avg next 5 days</th><th>% up</th><th>20d avg</th><th>Days</th></tr></thead><tbody>` +
-      rows.slice().reverse().map((r) => {
-        const w = r.avg == null ? 0 : (Math.abs(r.avg) / maxAbs) * 50;
-        const bar = `<span class="bar ${r.avg >= 0 ? "pos-bar" : "neg-bar"}" style="width:${w}%;${r.avg >= 0 ? "left:50%" : "right:50%"}"></span>`;
-        return `<tr class="${r.s === sc ? "now" : ""}"><td>${r.s}${r.s === sc ? " <span class=\"tag\">now</span>" : ""}</td>` +
-          `<td class="bar-c"><span class="track">${bar}<span class="zero"></span></span><span class="${cls(r.avg)} bv">${r.avg == null ? "–" : signed(r.avg) + "%"}</span></td>` +
-          `<td>${r.up == null ? "–" : Math.round(r.up) + "%"}</td><td class="${cls(r.m20.avg)}">${r.m20.avg == null ? "–" : signed(r.m20.avg) + "%"}</td><td>${fmtInt(r.n)}</td></tr>`;
-      }).join("") + `</tbody></table>`;
-
-    // crossover select + stats + markers
-    const opts = sigOptions();
-    const sg = activeSig();
-    const groups = [];
-    for (const o of opts) { let g = groups.find((x) => x.name === o.group); if (!g) groups.push(g = { name: o.group, items: [] }); g.items.push(o); }
-    $("sig-select").innerHTML = `<option value="off">Off (no markers)</option>` +
-      groups.map((g) => `<optgroup label="${esc(g.name)}">` +
-        g.items.map((o) => `<option value="${o.id}"${sg && sg.id === o.id ? " selected" : ""}>${esc(o.label)}</option>`).join("") + `</optgroup>`).join("");
-    if (!sg) $("sig-select").value = "off";
-    series.ad.setMarkers([]);
-    for (const [c, s] of maSeries) if (c === charts.ad) s.setMarkers([]);
-    series.candles.setMarkers([]);
-    if (!sg) {
-      $("cross-body").innerHTML = `<p class="note">Pick a crossover to mark it on the chart and see what happened next. The choices follow the moving averages you have switched on.</p>`;
-      return;
-    }
-    const onPrice = sg.kind === "price";
-    const src = onPrice ? price : data.index;
-    const target = onPrice ? price.label : "NEPSE";
-    const ev = crossEvents(sg);
-    const mk = ev.up.map((i) => ({ i, up: true })).concat(ev.dn.map((i) => ({ i, up: false }))).sort((x, y) => x.i - y.i);
-    // With the raw AD line hidden, its markers would vanish too, so draw them on a visible MA line instead.
-    (onPrice ? series.candles : (!state.adLine && adMaSeries()) || series.ad).setMarkers(mk.map((m) => ({
-      time: dates[m.i], position: m.up ? "belowBar" : "aboveBar", shape: m.up ? "arrowUp" : "arrowDown", color: m.up ? t.up : t.down, size: 1,
-    })));
-    const lastEv = mk[mk.length - 1];
-    const upL = ev.up.filter(inPeriod), dnL = ev.dn.filter(inPeriod);
-    const base = [];
-    for (let i = 0; i < dates.length; i++) if (inPeriod(i) && src.c[i] != null) base.push(i);
-    const st = [["Bullish crosses ▲", upL], ["Bearish crosses ▼", dnL], ["Any day (baseline)", base]].map(([name, l]) => [name, summarize(l, 5, src), summarize(l, 20, src)]);
-    const spread5 = st[0][1].avg - st[1][1].avg, spread20 = st[0][2].avg - st[1][2].avg;
-    const what = onPrice
-      ? (sg.a == null ? `${esc(target)} closed ${"%DIR%"} its ${sg.b}-day MA` : `${esc(target)}'s ${sg.a}-day MA moved ${"%DIR%"} its ${sg.b}-day MA`)
-      : sg.kind === "mco" ? `the McClellan oscillator (${sg.a}/${sg.b}) turned ${"%DIR%"}`
-      : sg.a == null ? `the AD line moved ${"%DIR%"} its ${sg.b}-day MA` : `the AD line's ${sg.a}-day MA moved ${"%DIR%"} its ${sg.b}-day MA`;
-    $("cross-body").innerHTML =
-      (lastEv ? `<p class="latest"><span class="${lastEv.up ? "pos" : "neg"}">${lastEv.up ? "▲ Bullish" : "▼ Bearish"}</span> since ${dates[lastEv.i]}: ` +
-        `${what.replace("%DIR%", sg.kind === "mco" ? (lastEv.up ? "positive" : "negative") : lastEv.up ? "above" : "below")}.</p>` : "") +
-      `<table class="xt"><thead><tr><th></th><th>Times</th><th>Next 5d</th><th>% up</th><th>Next 20d</th><th>% up</th></tr></thead><tbody>` +
-      st.map(([name, s5, s20]) => `<tr><td>${name}</td><td>${fmtInt(s5.n)}</td><td class="${cls(s5.avg)}">${s5.avg == null ? "–" : signed(s5.avg) + "%"}</td>` +
-        `<td>${s5.up == null ? "–" : Math.round(s5.up) + "%"}</td><td class="${cls(s20.avg)}">${s20.avg == null ? "–" : signed(s20.avg) + "%"}</td>` +
-        `<td>${s20.up == null ? "–" : Math.round(s20.up) + "%"}</td></tr>`).join("") + `</tbody></table>` +
-      `<p class="note">Returns of <b>${esc(target)}</b>${onPrice && price.adjusted ? " (bonus-adjusted)" : ""}, from its next open.</p>` +
-      (isFinite(spread5) ? `<p class="note">${per[0].toUpperCase() + per.slice(1)}, ${esc(target)} did <b class="${cls(spread5)}">${signed(spread5)}%</b> better over 5 days and ` +
-        `<b class="${cls(spread20)}">${signed(spread20)}%</b> over 20 days after a bullish cross than after a bearish one.` +
-        (upL.length < 15 ? ` Only ${upL.length} bullish crosses — treat as anecdotal.` : "") + `</p>` : "");
+  function killCharts() {
+    for (const c of charts) { try { if (c.tools) c.tools.destroy(); c.chart.remove(); } catch (e) { /* gone */ } }
+    charts = [];
   }
-
-  // ---------- rule backtester ----------
-  // Same mechanics as backtest() in scripts/signal_study.py: the rule is read at day k's
-  // close, the position changes at day k+1's open (so day k+1's opening gap still belongs
-  // to the old position), and every buy or sell pays `cost`. Long NEPSE or cash.
-  let btCharts = null, btPeriod = "all";
-
-  function btConditions() {
-    const f = $("bt-form").elements, b = breadth, ix = data.index;
-    const int = (el, lo, hi, dflt) => { const v = Math.round(Number(el.value)); return v >= lo && v <= hi ? v : dflt; };
-    const conds = [];
-    if (f.flow.checked) {
-      const m = int(f.flowMin, 1, 99, 50) / 100;
-      conds.push({ text: `money flow above ${Math.round(m * 100)}%`, ok: (i) => b.flow10[i] != null && b.flow10[i] > m });
-    }
-    if (f.score.checked) {
-      const m = int(f.scoreMin, 0, 5, 3);
-      conds.push({ text: `score at least ${m}`, ok: (i) => b.score[i] != null && b.score[i] >= m });
-    }
-    if (f.adma.checked) {
-      const n = int(f.adN, 2, 500, 10), ma = maOf(b, b.ad, n);
-      conds.push({ text: `AD line above its ${n}-day MA`, ok: (i) => ma[i] != null && b.ad[i] > ma[i] });
-    }
-    if (f.adx.checked) {
-      const a = int(f.adA, 2, 500, 10), c = int(f.adB, 2, 500, 20), ma = maOf(b, b.ad, a), mb = maOf(b, b.ad, c);
-      conds.push({ text: `AD ${a}-day MA above its ${c}-day MA`, ok: (i) => ma[i] != null && mb[i] != null && ma[i] > mb[i] });
-    }
-    if (f.mco.checked) conds.push({ text: "McClellan (19/39) above 0", ok: (i) => b.mco[i] != null && b.mco[i] > 0 });
-    if (f.msi.checked) conds.push({ text: "summation index rising", ok: (i) => i >= 5 && b.msi[i] - b.msi[i - 5] > 0 });
-    if (f.px.checked) {
-      const n = int(f.pxN, 2, 500, 20), ma = maOf(ix, ix.c, n);
-      conds.push({ text: `NEPSE above its ${n}-day MA`, ok: (i) => ma[i] != null && ix.c[i] > ma[i] });
-    }
-    const cost = Math.min(Math.max(Number(f.cost.value) || 0, 0), 5) / 100;
-    return { conds, cost };
+  function mkChart(el, extra) {
+    el.innerHTML = "";
+    const chart = LC.createChart(el, chartOpts(extra));
+    const rec = { chart, el };
+    charts.push(rec);
+    return chart;
   }
-
-  function runBacktest() {
-    if (!breadth || !$("bt-form")) return;
-    const { conds, cost } = btConditions();
-    const ix = data.index, days = idxDays, K = days.length;
-    const pos = days.map((i) => (conds.length && conds.every((c) => c.ok(i)) ? 1 : 0));
-    const per = PERIODS[btPeriod];
-    const rows = [];   // {i, r, bh}
-    for (let k = 2; k < K; k++) {
-      const i = days[k];
-      if (dates[i] < per.from || dates[i] >= per.to) continue;
-      const gap = ix.o[i] / ix.c[days[k - 1]] - 1, intra = ix.c[i] / ix.o[i] - 1;
-      const session = pos[k - 1], overnight = pos[k - 2];
-      const r = (1 + overnight * gap) * (1 + session * intra) - 1 - Math.abs(session - overnight) * cost;
-      rows.push({ i, r, bh: ix.c[i] / ix.c[days[k - 1]] - 1, inMkt: session, trade: Math.abs(session - overnight) });
-    }
-    const stats = (key) => {
-      let eq = 1, peak = 1, dd = 0, sum = 0, sum2 = 0;
-      const curve = [], under = [];
-      for (const row of rows) {
-        const r = row[key];
-        eq *= 1 + r; peak = Math.max(peak, eq); dd = Math.min(dd, eq / peak - 1);
-        sum += r; sum2 += r * r;
-        curve.push({ time: dates[row.i], value: eq * 100 });
-        under.push({ time: dates[row.i], value: (eq / peak - 1) * 100 });
-      }
-      const n = rows.length, yrs = n / 240, mean = sum / n, sd = Math.sqrt(Math.max(sum2 / n - mean * mean, 0));
-      return { total: (eq - 1) * 100, cagr: (Math.pow(eq, 1 / yrs) - 1) * 100, dd: dd * 100, sharpe: sd ? (mean / sd) * Math.sqrt(240) : 0, curve, under };
-    };
-    const R = stats("r"), B = stats("bh");
-    const yrs = rows.length / 240;
-    const invested = (rows.reduce((x, r) => x + r.inMkt, 0) / rows.length) * 100;
-    const trips = rows.reduce((x, r) => x + r.trade, 0) / 2 / yrs;
-    const lastK = K - 1, nowIn = pos[lastK] === 1;
-    const failing = conds.filter((c) => !c.ok(days[lastK])).map((c) => c.text);
-    const t = theme();
-    const row = (label, a, b2, fmtf, better) =>
-      `<tr><td>${label}</td><td class="${better ? cls(better(a, b2)) : ""}">${fmtf(a)}</td><td>${fmtf(b2)}</td></tr>`;
-    const pct = (v) => signed(v, (x) => x.toFixed(1)) + "%";
-    $("bt-res").innerHTML =
-      (conds.length
-        ? `<p class="bt-now ${nowIn ? "in" : "out"}"><b>${nowIn ? "In the market" : "In cash"}</b> as of ${dates[days[lastK]]}` +
-          (nowIn ? ": every condition holds." : `: ${failing.map(esc).join(", ")} ${failing.length > 1 ? "are" : "is"} not met.`) + `</p>`
-        : `<p class="bt-now out">Tick at least one condition.</p>`) +
-      `<table class="xt bt-table"><thead><tr><th>${PERIODS[btPeriod].label}</th><th>Your rule</th><th>Buy &amp; hold</th></tr></thead><tbody>` +
-      row("Return a year", R.cagr, B.cagr, pct, (a, c) => a - c) +
-      row("Total return", R.total, B.total, (v) => signed(v, fmtInt) + "%", (a, c) => a - c) +
-      row("Worst drawdown", R.dd, B.dd, pct, (a, c) => a - c) +
-      row("Return per unit of risk", R.sharpe, B.sharpe, (v) => v.toFixed(2), (a, c) => a - c) +
-      `<tr><td>Time in the market</td><td>${Math.round(invested)}%</td><td>100%</td></tr>` +
-      `<tr><td>Round trips a year</td><td>${trips.toFixed(1)}</td><td>0</td></tr>` +
-      `</tbody></table>` +
-      `<p class="note">${rows.length.toLocaleString()} trading days · cost ${(cost * 100).toFixed(2)}% per buy or sell · green/red = better/worse than buy &amp; hold.</p>`;
-
-    if (!btCharts) {
-      const mk = (id, log) => {
-        const el = $(id);
-        const c = LC.createChart(el, Object.assign(chartOptions(t, id === "c-dd", false, id === "c-dd"),
-          { rightPriceScale: { borderColor: t.border, minimumWidth: 84, mode: log ? LC.PriceScaleMode.Logarithmic : LC.PriceScaleMode.Normal } }));
-        c.resize(el.clientWidth, el.clientHeight);
-        return c;
-      };
-      btCharts = { eq: mk("c-bt", true), dd: mk("c-dd", false) };
-      const so = (color, w) => ({ color, lineWidth: w, priceLineVisible: false, lastValueVisible: true, priceFormat: { type: "price", precision: 0, minMove: 1 } });
-      btCharts.s = {
-        eqB: btCharts.eq.addLineSeries(so(t.muted, 1.5)), eqR: btCharts.eq.addLineSeries(so(t.ma[0], 2)),
-        ddB: btCharts.dd.addLineSeries(so(t.muted, 1.5)), ddR: btCharts.dd.addLineSeries(so(t.ma[0], 2)),
-      };
-      let sync = false;
-      const both = [btCharts.eq, btCharts.dd];
-      for (const c of both) c.timeScale().subscribeVisibleLogicalRangeChange((r) => {
-        if (sync || !r) return; sync = true; for (const o of both) if (o !== c) o.timeScale().setVisibleLogicalRange(r); sync = false;
+  // Keep several panes scrolled/zoomed together (they share one date axis) and
+  // move the crosshair across them.
+  function syncPanes(list) {
+    let busy = false;
+    list.forEach((p, i) => {
+      p.chart.timeScale().subscribeVisibleLogicalRangeChange((r) => {
+        if (busy || !r) return;
+        busy = true;
+        list.forEach((q, j) => { if (j !== i) q.chart.timeScale().setVisibleLogicalRange(r); });
+        busy = false;
       });
-      new ResizeObserver(() => { for (const [id, c] of [["c-bt", btCharts.eq], ["c-dd", btCharts.dd]]) { const el = $(id); c.resize(el.clientWidth, el.clientHeight); } }).observe($("bt-chart"));
-    }
-    btCharts.s.eqR.setData(R.curve); btCharts.s.eqB.setData(B.curve);
-    btCharts.s.ddR.setData(R.under); btCharts.s.ddB.setData(B.under);
-    btCharts.eq.timeScale().fitContent(); btCharts.dd.timeScale().fitContent();
-    $("bt-legend").innerHTML =
-      `<span class="item"><span class="sw sw-line" style="background:${t.ma[0]}"></span>Your rule</span>` +
-      `<span class="item"><span class="sw sw-line" style="background:${t.muted}"></span>Buy &amp; hold NEPSE</span>` +
-      `<span class="item opt">top: growth of 100 (log scale) · bottom: % below the previous peak</span>`;
-    for (const btn of document.querySelectorAll("#bt-period button")) btn.setAttribute("aria-pressed", String(btn.dataset.period === btPeriod));
+      p.chart.subscribeCrosshairMove((e) => {
+        list.forEach((q, j) => {
+          if (j === i) return;
+          if (!e || e.time === undefined) { q.chart.clearCrosshairPosition(); return; }
+          const v = q.value(e.time);
+          if (fin(v)) q.chart.setCrosshairPosition(v, e.time, q.series);
+          else q.chart.clearCrosshairPosition();
+        });
+      });
+    });
+  }
+  const sma = (arr, n) => { const out = new Array(arr.length).fill(null); let s = 0; for (let i = 0; i < arr.length; i++) { s += arr[i]; if (i >= n) s -= arr[i - n]; if (i >= n - 1) out[i] = s / n; } return out; };
+  const line = (d, vals) => d.map((t, i) => (fin(vals[i]) ? { time: t, value: vals[i] } : { time: t }));
+  const fixedRange = (lo, hi) => () => ({ priceRange: { minValue: lo, maxValue: hi } });
+  // panes that show a 0..100 quantity: small margins so the axis stays 0..100
+  // (the chart-wide localization formatter wins over a series' priceFormat, so set both)
+  const pctFmt = (dp = 0, unit = "%") => ({ type: "custom", minMove: dp ? 0.1 : 1, formatter: (v) => fmt(v, dp) + unit });
+  const pctScale = (dp = 0, unit = "%") => ({ rightPriceScale: { borderColor: css("--border"), scaleMargins: { top: 0.06, bottom: 0.06 } }, localization: { priceFormatter: pctFmt(dp, unit).formatter } });
+  function showLast(chart, n, total) { chart.timeScale().setVisibleLogicalRange({ from: Math.max(0, total - n), to: total + 2 }); }
+
+  // ------------------------------------------------------------------ router
+  const VIEWS = ["today", "portfolio", "stocks", "stock", "market", "record", "how"];
+  function parseHash() {
+    const h = decodeURIComponent(location.hash.replace(/^#/, ""));
+    const [v, arg] = h.split("/");
+    return { v: VIEWS.includes(v) ? v : "today", arg: arg || "" };
+  }
+  function route() {
+    if (!P) return;
+    const { v, arg } = parseHash();
+    killCharts();
+    hideTip();
+    for (const id of VIEWS) $("v-" + id).hidden = id !== v;
+    document.querySelectorAll(".tabs a").forEach((a) => {
+      const on = a.dataset.v === v || (v === "stock" && a.dataset.v === "stocks");
+      if (on) a.setAttribute("aria-current", "page"); else a.removeAttribute("aria-current");
+    });
+    const run = { today: renderToday, portfolio: renderPortfolio, stocks: renderStocks, stock: () => renderStock(arg), market: renderMarket, record: renderRecord, how: renderHow }[v];
+    Promise.resolve(run()).catch((e) => { console.error(e); $("v-" + v).insertAdjacentHTML("afterbegin", `<div class="stale">Could not draw this view: ${esc(e.message)}</div>`); });
+    if (v !== "stock") window.scrollTo(0, 0);
+  }
+  window.addEventListener("hashchange", route);
+
+  $("find").addEventListener("submit", (e) => {
+    e.preventDefault();
+    const s = $("find-q").value.trim().toUpperCase();
+    if (BY[s]) { location.hash = "#stock/" + s; $("find-q").value = ""; $("find-q").blur(); }
+  });
+  $("find-q").addEventListener("change", () => { const s = $("find-q").value.trim().toUpperCase(); if (BY[s]) { location.hash = "#stock/" + s; $("find-q").value = ""; } });
+
+  // tooltip for elements with data-tip
+  const tip = $("tip");
+  function hideTip() { tip.hidden = true; }
+  document.addEventListener("pointerover", (e) => {
+    const t = e.target.closest("[data-tip]");
+    if (!t) { hideTip(); return; }
+    tip.innerHTML = t.dataset.tip;
+    tip.hidden = false;
+    const r = t.getBoundingClientRect();
+    const w = tip.offsetWidth;
+    tip.style.left = Math.max(8, Math.min(innerWidth - w - 8, r.left + r.width / 2 - w / 2)) + "px";
+    tip.style.top = (r.bottom + 8 + tip.offsetHeight > innerHeight ? r.top - tip.offsetHeight - 8 : r.bottom + 8) + "px";
+  });
+
+  // ------------------------------------------------------------------ shared bits
+  const lvColor = (k) => css(`--lv${k}`);
+  function stanceLevel() { return P.stance.level; }
+  function targetSlots() { return Math.round(P.rules.slots * P.stance.invested); }
+
+  function whyMini(why) {
+    return `<div class="why-mini">${why.map((w) => `<span>${esc(w.label)}</span><span class="num">${w.v == null ? "–" : w.v}</span><div class="bar" style="grid-column:1/-1"><b style="width:${w.v || 0}%"></b></div>`).join("")}</div>`;
+  }
+  function pickCard(r, note) {
+    return `<a class="pick" href="#stock/${encodeURIComponent(r.s)}">
+      <div class="pick-h"><b>${esc(r.s)}</b>${scorebar(r.score)}</div>
+      <div class="sec">${esc(r.sec)} ${note || ""}</div>
+      ${r.why ? whyMini(r.why.filter((w) => w.k !== "model").concat(r.why.filter((w) => w.k === "model"))) : ""}
+      <div class="px"><span>Rs ${fmt(r.close, 2)}</span><span>1M ${sgn(r.r20)}</span><span>1Y ${sgn(r.r250, 0)}</span></div></a>`;
   }
 
-  function btApplyTheme() {
-    if (!btCharts) return;
-    const t = theme();
-    btCharts.eq.applyOptions(chartOptions(t, false, false, false));
-    btCharts.dd.applyOptions(chartOptions(t, true, false, true));
-    btCharts.eq.priceScale("right").applyOptions({ mode: LC.PriceScaleMode.Logarithmic });
-    btCharts.s.eqR.applyOptions({ color: t.ma[0] }); btCharts.s.ddR.applyOptions({ color: t.ma[0] });
-    btCharts.s.eqB.applyOptions({ color: t.muted }); btCharts.s.ddB.applyOptions({ color: t.muted });
-    runBacktest();
+  // ------------------------------------------------------------------ TODAY
+  function stanceHTML() {
+    const st = P.stance, lv = st.level, L = LEVEL[lv];
+    const pctIn = Math.round(st.invested * 100);
+    const reads = st.readings.map((r) => {
+      const v = r.mf * 100;
+      const pos = Math.max(0, Math.min(100, v));
+      const state = r.on ? `<b class="pos">Bullish</b>turns bearish below ${Math.round(st.off * 100)}%` : `<b class="neg">Bearish</b>turns bullish above ${Math.round(st.on * 100)}%`;
+      return `<div class="read">
+        <div class="lab">${r.n}-session<small>money flow ${fmt(v, 0)}%</small></div>
+        <div class="meter" data-tip="${fmt(v, 1)}% of the last ${r.n} sessions' turnover was in shares that closed up (vs down). Hatched: the 45–55% dead band where the reading keeps its previous state.">
+          <div class="band" style="left:${st.off * 100}%;width:${(st.on - st.off) * 100}%"></div>
+          <div class="val" style="left:${pos}%"></div>
+          <span class="tk" style="left:${st.off * 100}%">45</span><span class="tk" style="left:${st.on * 100}%">55</span>
+        </div>
+        <div class="state">${state}</div></div>`;
+    }).join("");
+    const on = st.readings.filter((r) => r.on).length;
+    const up = st.readings.filter((r) => !r.on).sort((a, b) => b.mf - a.mf)[0];
+    const dn = st.readings.filter((r) => r.on).sort((a, b) => a.mf - b.mf)[0];
+    const next = [];
+    if (up) next.push(`<b>up</b> to ${Math.round((on + 1) / 3 * 100)}% when the ${up.n}-session reading rises above 55% (now ${fmt(up.mf * 100, 0)}%)`);
+    if (dn) next.push(`<b>down</b> to ${Math.round((on - 1) / 3 * 100)}% when the ${dn.n}-session reading falls below 45% (now ${fmt(dn.mf * 100, 0)}%)`);
+    return `<div>
+        <div class="st-kicker">Market stance · how much of your money to keep in shares</div>
+        <div class="st-big"><b>${pctIn}%</b><span>${esc(L.name)}</span></div>
+        <div class="gauge" role="img" aria-label="Invested ${pctIn}% (level ${lv} of 3)">${[0, 1, 2, 3].map((k) => `<div class="${k === lv ? "on" : ""}" style="background:${k <= lv ? lvColor(k) : ""}"></div>`).join("")}</div>
+        <div class="gauge-l"><span>Cash</span><span>33%</span><span>67%</span><span>100%</span></div>
+        <p class="st-line">${esc(L.line)}</p>
+        <p class="hint">At this level since <b>${fdate(st.since)}</b> (${st.sessions} session${st.sessions === 1 ? "" : "s"}).</p>
+      </div>
+      <div>
+        <div class="reads">${reads}</div>
+        <p class="st-note">${on} of 3 readings are bullish. The stance moves ${next.join("; or ")}. Money flow is the share of the market's turnover that went into rising shares; it is the reading that best separated good and bad months on NEPSE (<a href="#record">evidence</a>).</p>
+      </div>`;
   }
 
-  function applyRange() {
-    const n = dates.length;
-    let from = 0;
-    if (state.range !== "ALL") {
-      const end = new Date(dates[n - 1] + "T00:00:00Z");
-      end.setUTCMonth(end.getUTCMonth() - RANGE_MONTHS[state.range]);
-      const cutoff = end.toISOString().slice(0, 10);
-      from = dates.findIndex((d) => d >= cutoff);
-      if (from < 0) from = 0;
-    }
-    charts.price.timeScale().setVisibleLogicalRange({ from: from - 0.5, to: n - 1 + 4 });
-    for (const b of document.querySelectorAll("#ranges button")) b.setAttribute("aria-pressed", String(b.dataset.range === state.range));
-  }
+  function renderToday() {
+    const pf = P.portfolio;
+    $("stance").innerHTML = stanceHTML();
 
-  // ---------- readouts ----------
-  function lastIndexWith(arr) { for (let i = arr.length - 1; i >= 0; i--) if (arr[i] != null) return i; return -1; }
-
-  function renderLegends(i) {
-    const t = theme();
-    const p = price, b = breadth;
-    const at = i == null ? lastIndexWith(p.c) : i;
-    const bi = i == null ? dates.length - 1 : i;
-    const sw = (color, line) => `<span class="sw${line ? " sw-line" : ""}" style="background:${color}"></span>`;
-    const maItems = (value) => state.mas.slice().sort((x, y) => x - y)
-      .map((n) => `<span class="item">${maSwatch(n)}MA${n} ${value(n)}</span>`).join("");
-
-    let html = `<span class="item"><b>${esc(p.label)}</b>${p.kind ? `<span class="tag">${TYPE_LABEL[p.kind]}</span>` : ""}` +
-      (p.adjusted ? `<span class="tag" title="Earlier prices scaled for ${p.adjusted} bonus/rights adjustment(s)">adjusted</span>` : "") + `</span>`;
-    if (at >= 0 && p.c[at] != null) {
-      const chg = p.prev[at] ? ((p.c[at] - p.prev[at]) / p.prev[at]) * 100 : null;
-      html += `<span class="item">${dates[at]}</span>` +
-        `<span class="item opt">O ${fmt(p.o[at])}</span><span class="item opt">H ${fmt(p.h[at])}</span>` +
-        `<span class="item opt">L ${fmt(p.l[at])}</span><span class="item">C <b>${fmt(p.c[at])}</b></span>` +
-        `<span class="item ${cls(chg)}">${signed(chg)}%</span>` +
-        maItems((n) => fmt(maOf(p, p.c, n)[at])) +
-        `<span class="item opt">Turnover ${npr(p.t[at])}</span>`;
-    } else if (i != null) {
-      html += `<span class="item">${dates[i]} · no trade</span>`;
-    }
-    $("lg-price").innerHTML = html;
-
-    $("lg-ad").innerHTML =
-      `<span class="item"><b>Advance/Decline line</b></span>` +
-      `<span class="item opt">${dates[bi]}</span>` +
-      (state.adLine
-        ? `<span class="item">${sw(t.ad, 1)}<b>${fmtInt(b.ad[bi])}</b> <span class="${cls(b.net[bi])}">(${signed(b.net[bi], fmtInt)})</span></span>`
-        : `<span class="item opt">AD line hidden · today ${signed(b.net[bi], fmtInt)}</span>`) +
-      maItems((n) => fmtInt(maOf(b, b.ad, n)[bi]));
-
-    if (state.sec) $("lg-ad").innerHTML += `<span class="item"><span class="tag">${state.sec.length === 1 ? esc(state.sec[0]) + " only" : state.sec.length + " sectors"}</span></span>`;
-    const sg = activeSig();
-    const xItem = sg ? `<span class="item opt"><span class="pos">▲</span><span class="neg">▼</span> ${esc(sg.label)} crosses</span>` : "";
-    if (sg && sg.kind !== "price") $("lg-ad").innerHTML += xItem;
-    if (sg && sg.kind === "price") $("lg-price").innerHTML += xItem;
-
-    if (state.pane === "mcclellan") {
-      const [f, sl] = mcPair(), v = mcLive()[bi];
-      $("lg-hist").innerHTML =
-        `<span class="item"><b>McClellan oscillator ${f}/${sl}</b></span>` +
-        `<span class="item">${sw(v >= 0 ? t.up : t.down)}<span class="${cls(v)}">${signed(v, fmtInt)}</span></span>` +
-        `<span class="item opt">${f}-day minus ${sl}-day EMA of net % advancing · ` +
-        (state.mas.length >= 2 ? "follows your two shortest moving averages" : "classic setting; turn on two moving averages to change it") + `</span>`;
-    } else if (state.pane === "flow") {
-      const v = b.flow10[bi];
-      $("lg-hist").innerHTML =
-        `<span class="item"><b>Money flow, 10-day</b></span>` +
-        `<span class="item">${sw(t.ink, 1)}${v == null ? "–" : Math.round(v * 100) + "%"} of turnover in rising stocks</span>` +
-        `<span class="item opt">today ${b.flow[bi] == null ? "–" : Math.round(b.flow[bi] * 100) + "%"} · dashed line = 50%</span>`;
-    } else if (state.pane === "above50") {
-      const v = b.above50[bi];
-      $("lg-hist").innerHTML =
-        `<span class="item"><b>% above 50-day average</b></span>` +
-        `<span class="item">${sw(t.ink, 1)}${v == null ? "–" : Math.round(v) + "%"} (${fmtInt(b.ab[bi])} of ${fmtInt(b.el[bi])})</span>` +
-        `<span class="item opt">bonus-adjusted prices · context only, not predictive since 2020</span>`;
-    } else if (state.pane === "hilo") {
-      $("lg-hist").innerHTML =
-        `<span class="item"><b>52-week highs / lows</b></span>` +
-        `<span class="item">${sw(t.up)}New highs ${fmtInt(b.hi[bi])}</span>` +
-        `<span class="item">${sw(t.down)}New lows ${fmtInt(b.lo[bi])}</span>`;
-    } else if (state.pane === "rs") {
-      const v = b.rs[bi];
-      const since = v == null ? null : (100 / v - 1) * 100;
-      $("lg-hist").innerHTML =
-        `<span class="item"><b>Average stock vs NEPSE</b></span>` +
-        `<span class="item">${sw(t.ink, 1)}${v == null ? "–" : v.toFixed(1)}</span>` +
-        (since == null || bi === dates.length - 1 ? `<span class="item opt">equal-weight average ÷ NEPSE, = 100 on the latest day · rising = most stocks beating the index</span>`
-          : `<span class="item">since ${dates[bi]}: average stock <span class="${cls(since)}">${signed(since)}%</span> vs NEPSE</span>`);
-    } else {
-      $("lg-hist").innerHTML =
-        `<span class="item"><b>Daily breadth</b></span>` +
-        `<span class="item">${sw(t.up)}Advancers ${fmtInt(b.a[bi])}</span>` +
-        `<span class="item">${sw(t.down)}Decliners ${fmtInt(b.d[bi])}</span>` +
-        `<span class="item opt">Unchanged ${fmtInt(b.u[bi])}</span>`;
-    }
-  }
-
-  function renderTiles() {
-    const t = theme();
-    const ix = data.index, b = breadth, n = dates.length;
-    const li = lastIndexWith(ix.c);
-    let pi = li - 1; while (pi >= 0 && ix.c[pi] == null) pi--;
-    const chg = pi >= 0 ? ix.c[li] - ix.c[pi] : null;
-    const pct = pi >= 0 ? (chg / ix.c[pi]) * 100 : null;
-    const last = n - 1;
-    const total = b.a[last] + b.d[last] + b.u[last];
-    const share = (x) => (total ? Math.round((x / total) * 100) + "% of " + fmtInt(total) : "");
-    const tile = (k, v, d) => `<div class="tile"><div class="k">${k}</div><div class="v">${v}</div><div class="d">${d}</div></div>`;
-    $("tiles").innerHTML =
-      tile(`NEPSE · ${dates[li]}`, fmt(ix.c[li]), `<span class="${cls(chg)}">${signed(chg)} (${signed(pct)}%)</span> · Turnover ${npr(ix.t[li])}`) +
-      tile(`<span class="sw" style="background:${t.up}"></span>Advancers`, fmtInt(b.a[last]), share(b.a[last])) +
-      tile(`<span class="sw" style="background:${t.down}"></span>Decliners`, fmtInt(b.d[last]), share(b.d[last])) +
-      tile("Breadth score", (b.score[last] == null ? "–" : b.score[last] + "<small>/5</small>"),
-        `${scoreWord(b.score[last])} · <button type="button" class="linkish" data-scroll="signals">details</button>`) +
-      tile("AD line, 5-day change", signed(b.ad[last] - b.ad[Math.max(0, last - 5)], fmtInt), `Today ${signed(b.net[last], fmtInt)}`);
-  }
-
-  function renderTable() {
-    const ix = data.index, b = breadth, n = dates.length;
+    // actions
     const rows = [];
-    for (let i = n - 1; i >= Math.max(0, n - 10); i--) {
-      let pi = i - 1; while (pi >= 0 && ix.c[pi] == null) pi--;
-      const pct = ix.c[i] != null && pi >= 0 ? ((ix.c[i] - ix.c[pi]) / ix.c[pi]) * 100 : null;
-      rows.push(`<tr><td>${dates[i]}</td><td>${fmt(ix.c[i])}</td><td class="${cls(pct)}">${pct == null ? "–" : signed(pct) + "%"}</td>` +
-        `<td>${fmtInt(b.a[i])}</td><td>${fmtInt(b.d[i])}</td><td>${fmtInt(b.u[i])}</td><td class="${cls(b.net[i])}">${signed(b.net[i], fmtInt)}</td></tr>`);
-    }
-    document.querySelector("#recent-table tbody").innerHTML = rows.join("");
+    for (const s of pf.sell) rows.push(`<div class="do-row sell"><span class="act">SELL</span><span class="what"><b>${symLink(s.s)}</b><small>${esc(s.text)}</small></span><span class="num">Rs ${fmt(s.close, 2)}</span></div>`);
+    for (const b of pf.buy) rows.push(`<div class="do-row buy"><span class="act">BUY</span><span class="what"><b>${symLink(b.s)}</b><small>score ${b.score} · ${esc(b.sec)} · 10% of your money</small></span><span class="num">Rs ${fmt(b.close, 2)}</span></div>`);
+    $("do").innerHTML = rows.length ? `<div class="do-list">${rows.join("")}</div>` :
+      `<div class="do-none">Nothing to trade. Hold what you have. ${pf.next_review_in ? `Next monthly review in <b>${pf.next_review_in}</b> session${pf.next_review_in === 1 ? "" : "s"}` : "The review is due"}; stops are checked after every close.</div>`;
+    $("do-sub").textContent = `decided at the close of ${fdate(P.as_of)}`;
+
+    // market tiles
+    const m = P.market;
+    $("mk").innerHTML = [
+      ["NEPSE", fmt(m.nepse, 2), sgn(m.chg, 2)],
+      ["NEPSE 1 month", sgn(m.r20), `3M ${sgn(m.r60)}`],
+      ["Rising / falling", `${m.adv} / ${m.dec}`, ""],
+      ["Turnover", `Rs ${fmt(m.turnover, 0)} cr`, ""],
+      ["Above 50-day avg", `${m.pab50}%`, "of shares"],
+      ["Above 200-day avg", `${m.pab200}%`, "of shares"],
+    ].map(([k, v, e]) => `<div class="tile"><small>${k}</small><b>${v}</b><em>${e}</em></div>`).join("");
+
+    // model portfolio
+    const target = targetSlots();
+    $("pf-sub").textContent = `${pf.positions.length} of ${P.rules.slots} slots filled · target now ${target} · cash ${fmt(pf.cash, 0)}%`;
+    $("pf").innerHTML = pf.positions.length ? `<thead><tr><th>Share</th><th>Bought</th><th class="n">Buy price</th><th class="n">Last close</th><th class="n">Return</th><th class="n">Held</th><th class="n">Stop</th><th>Score now</th><th class="n">Weight</th></tr></thead><tbody>` +
+      pf.positions.map((p) => `<tr><td class="sym">${symLink(p.s)}<span class="sub">${esc(p.sec)}</span></td><td>${fdate(p.date)}</td><td class="n">${fmt(p.px, 2)}</td><td class="n">${fmt(p.close, 2)}</td><td class="n">${sgn(p.ret)}</td><td class="n">${p.days} s</td><td class="n" data-tip="15% under the highest close since buying (${fmt(p.peak, 2)}). A close below it sells the share.">${fmt(p.stop, 2)}</td><td>${badge(p.rating)} ${fin(p.score) ? `<span class="hint">${p.score}</span>` : ""}</td><td class="n">${fmt(p.weight, 1)}%</td></tr>`).join("") +
+      `<tr><td class="sym">Cash</td><td colspan="7" class="hint">kept for the stance and for empty slots</td><td class="n">${fmt(pf.cash, 1)}%</td></tr></tbody>` :
+      `<tbody><tr><td class="empty">The model portfolio is all cash right now.</td></tr></tbody>`;
+    $("pf-note").innerHTML = `The plan's own portfolio, run by the rules since ${fdate(P.record.from)} (it is also the track record). Buy and stop prices are adjusted for bonus/rights shares; returns are after 0.5% cost each way. Last review: ${fdate(pf.last_review)}.`;
+
+    // best rated
+    const held = new Set(pf.positions.map((p) => p.s));
+    const top = P.stocks.filter((r) => fin(r.score)).sort((a, b) => b.score - a.score).slice(0, 12);
+    $("top").innerHTML = top.map((r) => pickCard(r, held.has(r.s) ? '<span class="badge held">in portfolio</span>' : "")).join("");
+
+    // trust strip
+    const s = P.record.summary;
+    $("trust").innerHTML = `<span class="hint">Following these rules since ${fdate(P.record.from)}:</span>
+      <span><b class="pos">${fmt(s.plan.cagr)}% a year</b> · worst fall ${fmt(s.plan.maxdd, 0)}%</span>
+      <span class="hint">NEPSE index: ${fmt(s.nepse.cagr)}% a year · worst fall ${fmt(s.nepse.maxdd, 0)}%</span>
+      <span class="more">Track record →</span>`;
   }
 
-  function renderBreadthAll(keepRange) {
-    const r = keepRange ? charts.price.timeScale().getVisibleLogicalRange() : null;
-    computeBreadth();
-    setBreadthData();
-    renderMas();
-    if (r) charts.price.timeScale().setVisibleLogicalRange(r);
-    renderTiles();
-    renderTable();
-    renderSignals();
-    runBacktest();
-    renderLegends(null);
-    for (const id of ["t-mf", "t-deb"]) {
-      $(id).disabled = state.sec != null;
-      $(id).title = state.sec != null ? "Not counted while a sector filter is on" : "";
-    }
-    $("t-mf").setAttribute("aria-pressed", String(state.mf));
-    $("t-deb").setAttribute("aria-pressed", String(state.deb));
-  }
+  // ------------------------------------------------------------------ MY PORTFOLIO
+  const MY_KEY = "np-portfolio";
+  function myLoad() { try { return JSON.parse(localStorage.getItem(MY_KEY)) || { cash: 0, holdings: [] }; } catch (e) { return { cash: 0, holdings: [] }; } }
+  function mySave(d) { try { localStorage.setItem(MY_KEY, JSON.stringify(d)); } catch (e) { /* private mode */ } }
 
-  async function selectSymbol(sym) {
-    sym = (sym || "NEPSE").trim().toUpperCase();
-    if (sym === "" || sym === "NEPSE" || sym.startsWith("NEPSE ")) sym = "NEPSE";
-    if (sym !== "NEPSE" && !typeOf[sym]) { $("symbol").value = state.symbol; return; }
-    const r = charts.price.timeScale().getVisibleLogicalRange();
+  async function renderPortfolio() {
+    const me = myLoad();
+    $("my-cap").value = me.cash || "";
+    const add = $("my-add");
+    if (!add.d.value) add.d.value = P.as_of;
+    const tbl = $("my-t");
+    if (!me.holdings.length) {
+      tbl.innerHTML = `<tbody><tr><td class="empty">Add the shares you own above (symbol, units, average buy price, buy date) to get a verdict, a stop price and a sell/hold action for each.</td></tr></tbody>`;
+    }
+    // look up each holding's price history for its stop (highest close since the buy date)
+    const info = await Promise.all(me.holdings.map(async (h) => {
+      const r = BY[h.s];
+      let peak = null, close = r ? r.close : null;
+      try {
+        const d = await share(h.s);
+        const i0 = d.d.findIndex((t) => t >= h.d);
+        if (i0 >= 0) peak = Math.max(...d.c.slice(i0));
+        close = d.c[d.c.length - 1];
+      } catch (e) { /* unknown symbol */ }
+      return { h, r, peak, close };
+    }));
+    const value = (x) => (fin(x.close) ? x.close * x.h.q : 0);
+    const inShares = info.reduce((a, x) => a + value(x), 0);
+    const total = inShares + (+me.cash || 0);
+    const inv = P.stance.invested, slots = P.rules.slots, target = targetSlots();
+    // actions, in the plan's order: stop, sell rating, then stance cut on the lowest scores
+    for (const x of info) {
+      x.stop = fin(x.peak) ? x.peak * (1 - P.rules.trail) : null;
+      x.score = x.r && fin(x.r.score) ? x.r.score : null;
+      if (!x.r) x.act = ["Check", "not a share we have data for", ""];
+      else if (fin(x.stop) && fin(x.close) && x.close < x.stop) x.act = ["SELL", `closed under your stop (${fmt(x.stop, 2)})`, "sell"];
+      else if (x.r.rating === "Sell") x.act = ["SELL", `rated Sell (score ${x.score}): sell at your monthly review`, "sell"];
+      else if (x.r.rating === "Not rated") x.act = ["Review", `not rated (${esc(x.r.note || "")}); the plan wouldn't hold it`, "sell"];
+      else x.act = ["HOLD", x.r.rating === "Buy" ? `top-rated (score ${x.score})` : `score ${x.score}: keep, don't add`, ""];
+    }
+    const keep = info.filter((x) => x.act[0] === "HOLD").sort((a, b) => (a.score ?? -1) - (b.score ?? -1));
+    const cut = Math.max(0, keep.length - target);
+    for (const x of keep.slice(0, cut)) x.act = ["SELL", `market stance is ${Math.round(inv * 100)}%: lowest-scored of your holdings, sell to raise cash`, "sell"];
+    // a holding much bigger than one slot carries too much single-share risk
+    for (const x of info) {
+      const w = total > 0 ? value(x) / total : 0;
+      if (x.act[0] === "HOLD" && w > 1.5 / slots) x.act[1] += ` · it is ${Math.round(w * 100)}% of your money (a slot is ${Math.round(100 / slots)}%): consider trimming`;
+    }
+
+    if (me.holdings.length) {
+      tbl.innerHTML = `<thead><tr><th>Share</th><th class="n">Units</th><th class="n">Buy price</th><th class="n">Last close</th><th class="n">Value</th><th class="n">Gain</th><th class="n">Stop</th><th>Rating</th><th>Do this</th><th></th></tr></thead><tbody>` +
+        info.map((x, i) => {
+          const gain = fin(x.close) && x.h.p > 0 ? (x.close / x.h.p - 1) * 100 : null;
+          return `<tr><td class="sym">${BY[x.h.s] ? symLink(x.h.s) : esc(x.h.s)}<span class="sub">since ${fdate(x.h.d)}</span></td><td class="n">${fmt(x.h.q, 0)}</td><td class="n">${fmt(x.h.p, 2)}</td><td class="n">${fmt(x.close, 2)}</td><td class="n">${money(value(x))}</td><td class="n">${sgn(gain)}</td><td class="n">${fmt(x.stop, 2)}</td><td>${badge(x.r ? x.r.rating : "Not rated")} <span class="hint">${x.score ?? ""}</span></td><td class="act-cell act-${x.act[2]}"><b>${x.act[0]}</b><small>${x.act[1]}</small></td><td><button type="button" class="x" data-del="${i}" aria-label="Remove ${esc(x.h.s)}">×</button></td></tr>`;
+        }).join("") + "</tbody>";
+    }
+
+    // allocation
+    const want = total * inv;
+    const slotSize = total / slots;
+    const pctNow = total > 0 ? inShares / total * 100 : 0;
+    let msg;
+    if (!total) msg = "Enter your cash and holdings to see how much to invest.";
+    else if (inShares > want * 1.1 + slotSize * 0.25) msg = `The stance says ${Math.round(inv * 100)}% in shares (${money(want)}); you hold ${money(inShares)}. <b>Sell about ${money(inShares - want)}</b>, starting with the holdings marked SELL.`;
+    else if (inShares < want - slotSize * 0.5) {
+      msg = `The stance says ${Math.round(inv * 100)}% in shares (${money(want)}); you hold ${money(inShares)}. <b>You can invest about ${money(want - inShares)} more</b>, about ${money(slotSize)} per share (one slot), in the shares listed below.`;
+    } else msg = `You are close to the stance (${Math.round(inv * 100)}% in shares). Nothing to rebalance.`;
+    $("my-alloc").innerHTML = `<div class="alloc">
+      <div class="tile"><small>Total</small><b>${money(total)}</b></div>
+      <div class="tile"><small>In shares now</small><b>${money(inShares)}</b><em>${fmt(pctNow, 0)}%</em></div>
+      <div class="tile"><small>Stance target</small><b>${money(want)}</b><em>${Math.round(inv * 100)}%</em></div>
+      <div class="tile"><small>One slot (10%)</small><b>${money(slotSize)}</b></div></div>
+      <div class="alloc-bar" role="img" aria-label="Now ${fmt(pctNow, 0)}% in shares, target ${Math.round(inv * 100)}%"><b style="width:${Math.min(100, pctNow)}%;background:var(--s1)"></b></div>
+      <div class="hint">Bar: your share of money in shares now; target ${Math.round(inv * 100)}%.</div>
+      <div class="alloc-msg">${msg}</div>`;
+
+    // fill empty slots
+    const heldSyms = new Set(me.holdings.map((h) => h.s));
+    const staying = info.filter((x) => x.act[0] === "HOLD");
+    const perSec = {};
+    for (const x of staying) if (x.r) perSec[x.r.sec] = (perSec[x.r.sec] || 0) + 1;
+    const room = Math.floor(Math.max(0, want - staying.reduce((a, x) => a + value(x), 0)) / slotSize + 0.25);
+    const empty = Math.max(0, Math.min(target - staying.length, room));
+    const cands = [];
+    for (const r of P.stocks.filter((r) => r.rating === "Buy").sort((a, b) => b.score - a.score)) {
+      if (heldSyms.has(r.s) || (perSec[r.sec] || 0) >= P.rules.sector_cap) continue;
+      cands.push(r);
+      perSec[r.sec] = (perSec[r.sec] || 0) + 1;
+      if (cands.length >= Math.max(empty + 3, 6)) break;
+    }
+    $("myb-sub").textContent = empty ? `${empty} empty slot${empty > 1 ? "s" : ""} at today's stance: take them in this order (max ${P.rules.sector_cap} per sector, counting what you hold)` : "no empty slots at today's stance; these are next in line";
+    $("my-buy").innerHTML = cands.map((r, i) => pickCard(r, i < empty ? `· <b>slot ${i + 1}</b>` : "· reserve")).join("") || '<p class="hint">No share is rated Buy right now.</p>';
+  }
+  $("my-cap").addEventListener("change", () => { const me = myLoad(); me.cash = Math.max(0, +$("my-cap").value || 0); mySave(me); renderPortfolio(); });
+  $("my-add").addEventListener("submit", (e) => {
+    e.preventDefault();
+    const f = e.target, me = myLoad();
+    const s = f.s.value.trim().toUpperCase();
+    if (!s) return;
+    me.holdings.push({ s, q: +f.q.value, p: +f.p.value, d: f.d.value || P.as_of });
+    mySave(me);
+    f.s.value = ""; f.q.value = ""; f.p.value = "";
+    renderPortfolio();
+  });
+  $("my-t").addEventListener("click", (e) => {
+    const b = e.target.closest("[data-del]");
+    if (!b) return;
+    const me = myLoad();
+    me.holdings.splice(+b.dataset.del, 1);
+    mySave(me);
+    renderPortfolio();
+  });
+  $("my-export").addEventListener("click", () => {
+    const blob = new Blob([JSON.stringify(myLoad(), null, 1)], { type: "application/json" });
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(blob);
+    a.download = `nepse-portfolio-${P.as_of}.json`;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+  });
+  $("my-import").addEventListener("change", async (e) => {
+    const f = e.target.files[0];
+    if (!f) return;
     try {
-      price = sym === "NEPSE" ? priceFromIndex() : await loadCompany(sym);
-      state.symbol = sym;
-    } catch (e) {
-      console.error(e);
-      $("symbol").value = state.symbol;
-      return;
+      const d = JSON.parse(await f.text());
+      if (!Array.isArray(d.holdings)) throw new Error("no holdings list");
+      mySave({ cash: +d.cash || 0, holdings: d.holdings.filter((h) => h && h.s).map((h) => ({ s: String(h.s).toUpperCase(), q: +h.q || 0, p: +h.p || 0, d: String(h.d || P.as_of) })) });
+      renderPortfolio();
+    } catch (err) { alert("Could not read that file: " + err.message); }
+    e.target.value = "";
+  });
+
+  // ------------------------------------------------------------------ STOCKS
+  const ST = { sort: "score", dir: -1, r: "", sec: "", q: "" };
+  const COLS = [
+    ["s", "Share", false], ["close", "Close", true], ["chg", "1D", true], ["r20", "1M", true], ["r60", "3M", true], ["r250", "1Y", true],
+    ["hi", "From 1Y high", true], ["score", "Score", true], ["rating", "Rating", false], ["liq", "Turnover/day", true],
+  ];
+  function renderStocks() {
+    const sel = $("f-sec");
+    if (sel.options.length === 1) {
+      [...new Set(P.stocks.map((r) => r.sec))].sort().forEach((s) => sel.insertAdjacentHTML("beforeend", `<option>${esc(s)}</option>`));
     }
-    $("symbol").value = sym;
-    setPriceData();
-    renderMas();
-    renderSignals();
-    if (r) charts.price.timeScale().setVisibleLogicalRange(r);
-    renderLegends(null);
-    writeHash();
+    const qs = new URLSearchParams(location.hash.split("?")[1] || "");
+    if (qs.get("sec")) { ST.sec = qs.get("sec"); }
+    sel.value = ST.sec;
+    $("f-q").value = ST.q;
+    document.querySelectorAll("#f-r button").forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.r === ST.r)));
+    drawStocks();
   }
-
-  function downloadCsv() {
-    const ix = data.index, b = breadth;
-    const mas = state.mas.slice().sort((x, y) => x - y);
-    const adMa = mas.map((n) => maOf(b, b.ad, n));
-    const ixMa = mas.map((n) => sma(ix.c, n));
-    const r = (v, k) => (v == null ? "" : +v.toFixed(k));
-    const lines = [["date,advancers,decliners,unchanged,net_advances,ad_line", ...mas.map((n) => "ad_line_ma" + n),
-      "nepse_close", ...mas.map((n) => "nepse_close_ma" + n)].join(",")];
-    dates.forEach((d, i) => lines.push([d, b.a[i], b.d[i], b.u[i], b.net[i], b.ad[i], ...adMa.map((m) => r(m[i], 2)),
-      r(ix.c[i], 2), ...ixMa.map((m) => r(m[i], 2))].join(",")));
-    const parts = ["nepse-breadth"];
-    if (!state.mf) parts.push("ex-mutual-funds");
-    if (!state.deb) parts.push("ex-debentures");
-    const url = URL.createObjectURL(new Blob([lines.join("\n") + "\n"], { type: "text/csv" }));
-    const a = Object.assign(document.createElement("a"), { href: url, download: parts.join("-") + ".csv" });
-    document.body.appendChild(a); a.click(); a.remove();
-    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  function drawStocks() {
+    const held = new Set(P.portfolio.positions.map((p) => p.s));
+    let rows = P.stocks.filter((r) => (!ST.r || r.rating === ST.r) && (!ST.sec || r.sec === ST.sec) && (!ST.q || r.s.includes(ST.q.toUpperCase())));
+    const k = ST.sort, dir = ST.dir;
+    const RANK = { Buy: 3, Hold: 2, Sell: 1, "Not rated": 0 };
+    rows.sort((a, b) => {
+      let x = a[k], y = b[k];
+      if (k === "rating") { x = RANK[x]; y = RANK[y]; }
+      if (k === "s") return dir * String(x).localeCompare(String(y));
+      x = fin(x) ? x : -Infinity; y = fin(y) ? y : -Infinity;
+      return dir * (x - y);
+    });
+    $("f-n").textContent = `${rows.length} shares`;
+    $("st-t").innerHTML = `<thead><tr>${COLS.map(([key, lab, n]) => `<th data-k="${key}" class="${n ? "n" : ""} ${ST.sort === key ? (ST.dir > 0 ? "asc" : "desc") : ""}">${lab}</th>`).join("")}</tr></thead><tbody>` +
+      rows.map((r) => `<tr data-s="${esc(r.s)}"><td class="sym">${symLink(r.s)} ${held.has(r.s) ? '<span class="badge held" title="In the model portfolio">held</span>' : ""}<span class="sub">${esc(r.sec)}</span></td>
+        <td class="n">${fmt(r.close, 2)}</td><td class="n">${sgn(r.chg, 2)}</td><td class="n">${sgn(r.r20)}</td><td class="n">${sgn(r.r60)}</td><td class="n">${sgn(r.r250, 0)}</td>
+        <td class="n">${sgn(r.hi, 0)}</td><td>${scorebar(r.score)}</td><td>${badge(r.rating)}${r.note ? `<span class="sub">${esc(r.note)}</span>` : ""}</td><td class="n">${fmt(r.liq, 0)} lakh</td></tr>`).join("") + "</tbody>";
   }
+  $("st-t").addEventListener("click", (e) => {
+    const th = e.target.closest("th[data-k]");
+    if (th) { const k = th.dataset.k; if (ST.sort === k) ST.dir = -ST.dir; else { ST.sort = k; ST.dir = k === "s" ? 1 : -1; } drawStocks(); return; }
+    const tr = e.target.closest("tr[data-s]");
+    if (tr && !e.target.closest("a")) location.hash = "#stock/" + tr.dataset.s;
+  });
+  $("f-q").addEventListener("input", (e) => { ST.q = e.target.value.trim(); drawStocks(); });
+  $("f-sec").addEventListener("change", (e) => { ST.sec = e.target.value; if (location.hash.includes("?")) history.replaceState(null, "", "#stocks"); drawStocks(); });
+  $("f-r").addEventListener("click", (e) => {
+    const b = e.target.closest("button");
+    if (!b) return;
+    ST.r = b.dataset.r;
+    document.querySelectorAll("#f-r button").forEach((x) => x.setAttribute("aria-pressed", String(x === b)));
+    drawStocks();
+  });
 
-  function wireControls() {
-    $("t-mf").addEventListener("click", () => { state.mf = !state.mf; renderBreadthAll(true); writeHash(); });
-    $("t-deb").addEventListener("click", () => { state.deb = !state.deb; renderBreadthAll(true); writeHash(); });
-    $("t-adline").addEventListener("click", () => {
-      state.adLine = !state.adLine;
-      applyAdLine();
-      renderSignals();  // moves the crossover markers to/from the raw line
-      renderLegends(null);
-      writeHash();
-    });
-    $("t-adj").addEventListener("change", (e) => { state.adj = e.target.checked; selectSymbol(state.symbol); });
-    for (const b of document.querySelectorAll("#ranges button")) {
-      b.addEventListener("click", () => { state.range = b.dataset.range; applyRange(); writeHash(); });
-    }
-    const input = $("symbol");
-    input.addEventListener("change", () => selectSymbol(input.value.split(" ")[0]));
-    input.addEventListener("keydown", (e) => { if (e.key === "Enter") input.blur(); });
-    input.addEventListener("focus", () => input.select());
-    $("download").addEventListener("click", downloadCsv);
-    $("tiles").addEventListener("click", (e) => {
-      const b = e.target.closest("[data-scroll]");
-      if (b) $(b.dataset.scroll).scrollIntoView({ behavior: "smooth" });
-    });
-    $("sector-table").addEventListener("click", (e) => {
-      const sortBtn = e.target.closest("button[data-sort]");
-      if (sortBtn) {
-        const k = sortBtn.dataset.sort;
-        sectorSort = { key: k, dir: sectorSort.key === k ? -sectorSort.dir : k === "name" ? 1 : -1 };
-        renderSectors();
-        return;
-      }
-      const only = e.target.closest("button[data-only]");
-      if (only) setSectors([only.dataset.only]);
-    });
-    $("sector-table").addEventListener("change", (e) => {
-      const box = e.target.closest("input[data-sec]");
-      if (!box) return;
-      const cur = new Set(state.sec == null ? sectorStats.map((r) => r.name) : state.sec);
-      if (box.checked) cur.add(box.dataset.sec); else cur.delete(box.dataset.sec);
-      if (!cur.size) { box.checked = true; return; }   // keep at least one sector
-      setSectors(sectorStats.map((r) => r.name).filter((x) => cur.has(x)));
-    });
-    $("sec-all").addEventListener("click", () => setSectors(null));
-    let btTimer = null;
-    const btLater = () => { clearTimeout(btTimer); btTimer = setTimeout(runBacktest, 150); };
-    $("bt-form").addEventListener("input", btLater);
-    $("bt-form").addEventListener("change", btLater);
-    $("bt-form").addEventListener("submit", (e) => e.preventDefault());
-    for (const btn of document.querySelectorAll("#bt-period button")) {
-      btn.addEventListener("click", () => { btPeriod = btn.dataset.period; runBacktest(); });
-    }
-    for (const btn of document.querySelectorAll("#panes-mode button")) {
-      btn.addEventListener("click", () => { setPane(btn.dataset.pane); renderLegends(null); writeHash(); });
-    }
-    for (const btn of document.querySelectorAll("#sig-period button")) {
-      btn.addEventListener("click", () => { state.period = btn.dataset.period; renderSignals(); writeHash(); });
-    }
-    $("sig-select").addEventListener("change", (e) => { state.sig = e.target.value; renderSignals(); renderLegends(null); writeHash(); });
-    $("ma-chips").addEventListener("click", (e) => {
-      const b = e.target.closest("button[data-n]");
-      if (b) toggleMa(Number(b.dataset.n));
-    });
-    $("ma-form").addEventListener("submit", (e) => {
-      e.preventDefault();
-      const field = $("ma-input");
-      const n = Number(field.value);
-      if (!validDays(n)) { setMaMessage(`Enter a whole number of days from ${MA_MIN_DAYS} to ${MA_MAX_DAYS}.`); return; }
-      field.value = "";
-      toggleMa(n, true);
-    });
+  // ------------------------------------------------------------------ STOCK
+  async function renderStock(sym) {
+    sym = (sym || "").toUpperCase();
+    const r = BY[sym];
+    if (!r) { $("sk-head").innerHTML = `<h1>${esc(sym || "No share chosen")}</h1><span class="hint">Pick a share from <a href="#stocks">Stocks</a> or the search box.</span>`; ["sk-verdict", "sk-why", "sk-facts", "sk-trades"].forEach((id) => { $(id).innerHTML = ""; }); $("sk-c1").innerHTML = ""; $("sk-c2").innerHTML = ""; return; }
+    const pos = P.portfolio.positions.find((p) => p.s === sym);
+    $("sk-head").innerHTML = `<h1>${esc(sym)}</h1><span class="hint">${esc(r.sec)}</span><span class="px">Rs ${fmt(r.close, 2)}</span>${sgn(r.chg, 2)}<span class="hint">close ${fdate(r.last)}</span>${badge(r.rating)}${pos ? '<span class="badge held">in the model portfolio</span>' : ""}`;
+
+    // verdict
+    const lv = stanceLevel();
+    let v;
+    if (r.rating === "Buy") v = pos ? `The model portfolio holds it (bought ${fdate(pos.date)} at ${fmt(pos.px, 2)}). Keep it while the score stays at 50 or more and no close falls under the stop.` : (lv === 0 ? "Top-rated, but the market stance is cash: wait until the stance turns up before buying." : "Top-rated. The plan buys it when a slot is free and its sector has fewer than 2 holdings.");
+    else if (r.rating === "Hold") v = pos ? "Held by the model portfolio: keep it (it is sold only if the score falls under 50 at a review or the stop is hit)." : "Middle of the pack: keep it if you own it, but there are better shares to buy.";
+    else if (r.rating === "Sell") v = "Bottom half of the market. If you own it, sell at your next monthly review; don't buy.";
+    else v = `Not rated: ${esc(r.note || "")}. The plan doesn't hold shares it can't rate.`;
+    const rated = P.stocks.filter((x) => fin(x.score)).length;
+    $("sk-verdict").innerHTML = `<div class="verdict-big"><div class="ring ${esc(r.rating.replace(/\s/g, ""))}">${fin(r.score) ? r.score : "–"}</div><div><h2>${esc(r.rating)}</h2><span class="hint">${fin(r.score) ? `better than ${r.score}% of ${rated} rated shares` : ""}</span></div></div><p>${v}</p>` +
+      (pos ? `<p class="hint">Stop: <b>${fmt(pos.stop, 2)}</b> (15% under its highest close since buying, ${fmt(pos.peak, 2)}).</p>` : "");
+
+    $("sk-why").innerHTML = `<h3>Why this score</h3><p class="hint" style="margin:2px 0 10px">Each bar: this share's rank among rated shares today (100 = best). The score blends the first four (the factor rank) with the model, averaged over the last 4 weekly readings so it doesn't flip week to week.</p>` +
+      (r.why ? `<div class="why-list">${r.why.map((w) => `<div class="why-row" data-tip="${esc(WHY_TIP[w.k] || "")}"><span>${esc(w.label)}</span><div class="bar"><b style="width:${w.v || 0}%"></b><span class="mid"></span></div><span>${w.v ?? "–"}</span></div>`).join("")}</div>` : '<p class="hint">No score: not rated.</p>');
+
+    $("sk-facts").innerHTML = `<h3>Numbers</h3><dl class="facts">
+      <dt>1 month</dt><dd>${sgn(r.r20)}</dd><dt>3 months</dt><dd>${sgn(r.r60)}</dd><dt>1 year</dt><dd>${sgn(r.r250, 0)}</dd>
+      <dt>From its 1-year high</dt><dd>${sgn(r.hi, 0)}</dd>
+      <dt>Above its 50-day average</dt><dd>${r.above50 ? "yes" : "no"}</dd><dt>Above its 200-day average</dt><dd>${r.above200 == null ? "–" : r.above200 ? "yes" : "no"}</dd>
+      <dt>Turnover (median/day)</dt><dd>Rs ${fmt(r.liq, 0)} lakh</dd></dl>`;
+
+    let d;
+    try { d = await share(sym); } catch (e) { $("sk-c1").innerHTML = '<p class="empty">No price file for this share.</p>'; return; }
+    if (parseHash().arg.toUpperCase() !== sym) return;   // user moved on
+    drawStockChart(d, pos);
+
+    const tr = d.trades.slice().reverse();
+    $("sk-trades").innerHTML = `<div class="card-h"><h2>The model portfolio's trades in ${esc(sym)}</h2><span class="hint">last 3 years · next-open prices, adjusted · after costs</span></div>` +
+      (tr.length || d.held ? `<div class="tbl-wrap"><table class="tbl"><thead><tr><th>Bought</th><th class="n">Price</th><th>Sold</th><th class="n">Price</th><th class="n">Return</th><th>Why sold</th></tr></thead><tbody>` +
+        (d.held ? `<tr><td>${fdate(d.held.b)}</td><td class="n">${fmt(d.held.bp, 2)}</td><td colspan="2" class="hint">still held · stop ${fmt(d.held.stop, 2)}</td><td class="n">${sgn((r.close / d.held.bp - 1) * 100 - 1)}</td><td></td></tr>` : "") +
+        tr.map((t) => `<tr><td>${fdate(t.b)}</td><td class="n">${fmt(t.bp, 2)}</td><td>${fdate(t.sd)}</td><td class="n">${fmt(t.sp, 2)}</td><td class="n">${sgn(t.ret)}</td><td>${esc(WHY[t.why] || t.why)}</td></tr>`).join("") + "</tbody></table></div>"
+        : '<p class="hint">The model portfolio has not traded it in the last 3 years.</p>');
   }
-
-  // "Data through ..." line; amber when no new trading day has arrived for a while.
-  // More than 4 days covers a normal Fri-Sat weekend plus a day's slack; longer
-  // gaps are either a market holiday or a missed update.
-  function renderFreshness() {
-    const nptNow = new Date(Date.now() + (5 * 60 + 45) * 60000);   // Nepal is UTC+5:45
-    const todayNpt = nptNow.toISOString().slice(0, 10);
-    const days = Math.round((Date.parse(todayNpt) - Date.parse(data.last_date)) / 86400000);
-    const wd = new Date(data.last_date + "T00:00:00Z").toLocaleDateString("en-US", { weekday: "short", timeZone: "UTC" });
-    let built = "";
-    if (data.generated_at) {
-      const g = new Date(Date.parse(data.generated_at) + (5 * 60 + 45) * 60000).toISOString();
-      built = ` · site rebuilt ${g.slice(0, 10) === todayNpt ? "today" : g.slice(0, 10)} ${g.slice(11, 16)} NPT`;
-    }
-    const el = $("updated");
-    el.className = days > 4 ? "fresh stale" : "fresh";
-    el.textContent = `Data through ${wd} ${data.last_date}${built}` +
-      (days > 4 ? ` · no new trading day for ${days} days (market holiday, or a missed update)` : "");
-  }
-
-  async function main() {
-    readHash();
-    const status = $("status");
-    status.hidden = false;
-    status.textContent = "Loading market data…";
-    try {
-      const res = await fetch("data/market.json", { cache: "no-cache" });
-      if (!res.ok) throw new Error("HTTP " + res.status);
-      data = await res.json();
-    } catch (e) {
-      status.textContent = "Could not load data/market.json (" + e.message + ").";
-      $("updated").textContent = "";
-      return;
-    }
-    dates = data.dates;
-    const counts = { equity: 0, mutual_fund: 0, debenture: 0 };
-    const opts = ['<option value="NEPSE">NEPSE Index</option>'];
-    for (const [sym, kind, , sec] of data.securities) {
-      typeOf[sym] = kind;
-      counts[kind]++;
-      opts.push(`<option value="${esc(sym)}">${kind === "equity" && sec ? esc(sec) : TYPE_LABEL[kind]}</option>`);
-    }
-    $("symbols").innerHTML = opts.join("");
-    for (const k of Object.keys(counts)) $("n-" + k).textContent = counts[k];
-    $("t-adj").checked = state.adj;
-    renderFreshness();
-
-    buildForward();
-    if (state.sec) state.sec = state.sec.filter((x) => data.sectors[x]);
-    if (state.sec && !state.sec.length) state.sec = null;
-    buildSectorStats();
-    createCharts();
-    setPane(state.pane);
-    applyAdLine();
-    price = priceFromIndex();
-    setPriceData();
-    renderBreadthAll(false);
-    renderSectors();
-    applyRange();
-    wireControls();
-    status.hidden = true;
-    if (state.symbol !== "NEPSE") await selectSymbol(state.symbol);
-    // The price-axis width is measured on first paint and narrows the plot,
-    // which would shift the range set above, so set it again once drawn.
-    requestAnimationFrame(() => requestAnimationFrame(applyRange));
-  }
-
-  // Started by screener.js the first time the "Market breadth" view is opened, so the
-  // 2.5 MB market.json and the charts only load when someone looks at them.
-  let started = false;
-  window.NepseMarket = {
-    start() { if (!started) { started = true; main(); } },
-    openSymbol(sym) { if (started && charts) selectSymbol(sym); else state.symbol = sym; },
+  const WHY_TIP = {
+    mom12_1: "Price change from 12 months ago to 1 month ago (the last month is skipped).",
+    sec_r20: "How the share's sector did over the last 20 sessions (average of its rated shares).",
+    updown50: "Turnover on up days vs down days over 50 sessions: are buyers or sellers more active?",
+    liq: "Less-traded shares rank higher: on NEPSE they have done better over 1–3 months. Every rated share still trades at least Rs 10 lakh a day.",
+    model: "A gradient-boosted tree model's rank for the next 60 sessions, from 27 price/turnover readings and the market's state.",
   };
+
+  function drawStockChart(d, pos) {
+    const n = d.d.length;
+    const up = css("--up"), down = css("--down");
+    const c1 = mkChart($("sk-c1"));
+    const candles = c1.addCandlestickSeries({ upColor: up, downColor: down, borderUpColor: up, borderDownColor: down, wickUpColor: up, wickDownColor: down, priceLineVisible: false });
+    candles.setData(d.d.map((t, i) => ({ time: t, open: d.o[i], high: d.h[i], low: d.l[i], close: d.c[i] })));
+    const ma50 = sma(d.c, 50), ma200 = sma(d.c, 200);
+    const s50 = c1.addLineSeries({ color: css("--s1"), lineWidth: 2, priceLineVisible: false, lastValueVisible: false, crosshairMarkerVisible: false });
+    const s200 = c1.addLineSeries({ color: css("--s2"), lineWidth: 2, priceLineVisible: false, lastValueVisible: false, crosshairMarkerVisible: false });
+    s50.setData(line(d.d, ma50)); s200.setData(line(d.d, ma200));
+    const vol = c1.addHistogramSeries({ priceScaleId: "vol", priceFormat: { type: "volume" }, priceLineVisible: false, lastValueVisible: false, color: css("--grid") });
+    c1.priceScale("vol").applyOptions({ scaleMargins: { top: 0.82, bottom: 0 }, visible: false });
+    vol.setData(d.d.map((t, i) => ({ time: t, value: d.v[i] || 0, color: d.c[i] >= d.o[i] ? hexA(up, 0.35) : hexA(down, 0.35) })));
+    const first = d.d[0];
+    const marks = [];
+    for (const t of d.trades) {
+      if (t.b >= first) marks.push({ time: t.b, position: "belowBar", color: css("--pos"), shape: "arrowUp", text: "Buy" });
+      marks.push({ time: t.sd, position: "aboveBar", color: css("--neg"), shape: "arrowDown", text: "Sell" });
+    }
+    if (d.held && d.held.b >= first) marks.push({ time: d.held.b, position: "belowBar", color: css("--pos"), shape: "arrowUp", text: "Buy" });
+    marks.sort((a, b) => (a.time < b.time ? -1 : a.time > b.time ? 1 : 0));
+    candles.setMarkers(marks.filter((m) => d.d.includes(m.time)));
+    if (d.held) candles.createPriceLine({ price: d.held.stop, color: css("--neg"), lineWidth: 1, lineStyle: LC.LineStyle.Dashed, axisLabelVisible: true, title: "stop" });
+
+    const c2 = mkChart($("sk-c2"), pctScale(0, ""));
+    const sc = {};
+    for (const [t, v] of d.score) sc[t] = v;
+    let lastV = null;
+    const scoreVals = d.d.map((t) => { if (t in sc) lastV = sc[t]; return t in sc ? sc[t] : null; });
+    const ss = c2.addLineSeries({ color: css("--s1"), lineWidth: 2, priceLineVisible: false, priceFormat: pctFmt(0, ""), autoscaleInfoProvider: fixedRange(0, 100), lineType: LC.LineType.WithSteps });
+    // carry each weekly score forward so the line is continuous on daily bars
+    let carry = null;
+    ss.setData(d.d.map((t, i) => { if (fin(scoreVals[i])) carry = scoreVals[i]; return fin(carry) ? { time: t, value: carry } : { time: t }; }));
+    ss.createPriceLine({ price: P.rules.buy_at, color: css("--good"), lineWidth: 1, lineStyle: LC.LineStyle.Dotted, axisLabelVisible: false, title: "Buy" });
+    ss.createPriceLine({ price: P.rules.sell_below, color: css("--bad"), lineWidth: 1, lineStyle: LC.LineStyle.Dotted, axisLabelVisible: false, title: "Sell" });
+
+    const val = (series, arr) => (t) => { const i = d.d.indexOf(t); return i >= 0 ? arr[i] : null; };
+    let carry2 = null;
+    const scoreFull = d.d.map((t, i) => { if (fin(scoreVals[i])) carry2 = scoreVals[i]; return carry2; });
+    syncPanes([{ chart: c1, series: candles, value: val(candles, d.c) }, { chart: c2, series: ss, value: val(ss, scoreFull) }]);
+
+    const lg = $("sk-lg");
+    const legend = (i) => {
+      if (i == null || i < 0 || i >= n) i = n - 1;
+      lg.innerHTML = `<span><b>${fdate(d.d[i])}</b></span><span>O ${fmt(d.o[i], 2)} H ${fmt(d.h[i], 2)} L ${fmt(d.l[i], 2)} C <b>${fmt(d.c[i], 2)}</b></span>` +
+        `<span><i style="background:${css("--s1")}"></i>50-day ${fmt(ma50[i], 2)}</span><span><i style="background:${css("--s2")}"></i>200-day ${fmt(ma200[i], 2)}</span>` +
+        `<span>Turnover ${fmt(d.v[i], 0)} lakh</span><span>Score <b>${fin(scoreFull[i]) ? scoreFull[i] : "–"}</b></span>`;
+    };
+    legend(null);
+    c1.subscribeCrosshairMove((e) => legend(e && e.time ? d.d.indexOf(e.time) : null));
+    c2.subscribeCrosshairMove((e) => legend(e && e.time ? d.d.indexOf(e.time) : null));
+
+    let range = 250;
+    const setRange = (k) => { range = k; showLast(c1, k, n); document.querySelectorAll("#sk-range button").forEach((b) => b.setAttribute("aria-pressed", String(+b.dataset.n === k))); };
+    $("sk-range").onclick = (e) => { const b = e.target.closest("button"); if (b) setRange(+b.dataset.n); };
+    setRange(range);
+    if (window.ChartTools) {
+      const rec = charts.find((c) => c.chart === c1);
+      rec.tools = ChartTools.attach({
+        host: $("sk-chartcard"), before: $("sk-p1"), float: $("sk-p1"),
+        panes: [{ chart: c1, el: $("sk-c1") }, { chart: c2, el: $("sk-c2") }],
+        main: () => candles, times: () => d.d, reset: () => setRange(range),
+        key: () => `np-draw:${d.s}`, title: () => `${d.s} ${d.d[n - 1]}`,
+      });
+      rec.tools.load();
+    }
+  }
+  function hexA(hex, a) {
+    const m = /^#?([0-9a-f]{6})$/i.exec(hex.trim());
+    if (!m) return hex;
+    const v = parseInt(m[1], 16);
+    return `rgba(${v >> 16},${(v >> 8) & 255},${v & 255},${a})`;
+  }
+
+  // ------------------------------------------------------------------ MARKET
+  async function renderMarket() {
+    const m = await market();
+    if (parseHash().v !== "market") return;
+    const n = m.d.length;
+    const c1 = mkChart($("mk-c1"));
+    const up = css("--up"), down = css("--down");
+    const cs = c1.addCandlestickSeries({ upColor: up, downColor: down, borderUpColor: up, borderDownColor: down, wickUpColor: up, wickDownColor: down, priceLineVisible: false });
+    cs.setData(m.d.map((t, i) => (fin(m.c[i]) ? { time: t, open: fin(m.o[i]) ? m.o[i] : m.c[i], high: fin(m.h[i]) ? Math.max(m.h[i], m.c[i]) : m.c[i], low: fin(m.l[i]) ? Math.min(m.l[i], m.c[i]) : m.c[i], close: m.c[i] } : { time: t })));
+
+    const pctArr = (a) => a.map((v) => (fin(v) ? v * 100 : null));
+    // the plan's stance: share of money in shares, a stepped area 0..100%
+    const c0 = mkChart($("mk-c0"), pctScale());
+    const st = c0.addAreaSeries({ lineColor: css("--s1"), topColor: hexA(css("--s1"), 0.4), bottomColor: hexA(css("--s1"), 0.08), lineWidth: 2, lineType: LC.LineType.WithSteps, priceLineVisible: false, priceFormat: pctFmt(), autoscaleInfoProvider: fixedRange(0, 100) });
+    const stance = pctArr(m.stance);
+    st.setData(line(m.d, stance));
+
+    const c2 = mkChart($("mk-c2"), pctScale());
+    const cols = [css("--s1"), css("--s2"), css("--s3")];
+    const mfs = P.rules.mf.map((w, k) => {
+      const s = c2.addLineSeries({ color: cols[k], lineWidth: k ? 1.5 : 2, priceLineVisible: false, lastValueVisible: k === 0, priceFormat: pctFmt(), autoscaleInfoProvider: fixedRange(15, 85) });
+      s.setData(line(m.d, pctArr(m["mf" + w])));
+      return s;
+    });
+    for (const v of [P.rules.on, P.rules.off]) mfs[0].createPriceLine({ price: v * 100, color: css("--ink-3"), lineWidth: 1, lineStyle: LC.LineStyle.Dashed, axisLabelVisible: false });
+    const c3 = mkChart($("mk-c3"), pctScale());
+    const br = c3.addLineSeries({ color: css("--s1"), lineWidth: 2, priceLineVisible: false, priceFormat: pctFmt(), autoscaleInfoProvider: fixedRange(0, 100) });
+    br.setData(line(m.d, pctArr(m.pab50)));
+    br.createPriceLine({ price: 50, color: css("--ink-3"), lineWidth: 1, lineStyle: LC.LineStyle.Dashed, axisLabelVisible: false });
+    const at = (arr) => (t) => { const i = idx[t]; return i == null ? null : arr[i]; };
+    const idx = {};
+    m.d.forEach((t, i) => { idx[t] = i; });
+    const mf0 = pctArr(m["mf" + P.rules.mf[0]]), pab = pctArr(m.pab50);
+    syncPanes([{ chart: c1, series: cs, value: at(m.c) }, { chart: c0, series: st, value: at(stance) }, { chart: c2, series: mfs[0], value: at(mf0) }, { chart: c3, series: br, value: at(pab) }]);
+    const lg = $("mk-lg");
+    const legend = (i) => {
+      if (i == null || i < 0) i = n - 1;
+      const lv = Math.round((m.stance[i] || 0) * 3);
+      lg.innerHTML = `<span><b>${fdate(m.d[i])}</b></span><span>NEPSE <b>${fmt(m.c[i], 2)}</b></span>` +
+        `<span><i class="sq" style="background:${lvColor(lv)}"></i>in shares <b>${Math.round((m.stance[i] || 0) * 100)}%</b></span>` +
+        P.rules.mf.map((w, k) => `<span><i style="background:${cols[k]}"></i>${w}-session <b>${fmt((m["mf" + w][i] || 0) * 100, 0)}%</b></span>`).join("") +
+        `<span>above 50-day <b>${fmt(pab[i], 0)}%</b></span><span>rising/falling ${m.adv[i]}/${m.dec[i]}</span>`;
+    };
+    legend(null);
+    for (const c of [c1, c0, c2, c3]) c.subscribeCrosshairMove((e) => legend(e && e.time ? idx[e.time] : null));
+    const setRange = (k) => { showLast(c1, k, n); document.querySelectorAll("#mk-range button").forEach((b) => b.setAttribute("aria-pressed", String(+b.dataset.n === k))); };
+    $("mk-range").onclick = (e) => { const b = e.target.closest("button"); if (b) setRange(+b.dataset.n); };
+    setRange(750);
+
+    // sectors
+    $("sec-t").innerHTML = `<thead><tr><th>Sector</th><th class="n">Rated</th><th>Average score</th><th class="n">Buy</th><th class="n">Sell</th><th class="n">1M</th><th class="n">3M</th><th class="n">Above 50-day</th><th>Best-scored</th></tr></thead><tbody>` +
+      P.sectors.map((s) => `<tr data-sec="${esc(s.sec)}" style="cursor:pointer"><td class="sym">${esc(s.sec)}</td><td class="n">${s.n}</td><td>${scorebar(s.score)}</td><td class="n">${s.buy}</td><td class="n">${s.sell}</td><td class="n">${sgn(s.r20)}</td><td class="n">${sgn(s.r60)}</td><td class="n">${s.above50}%</td><td>${s.top.map(symLink).join(", ")}</td></tr>`).join("") + "</tbody>";
+  }
+  $("sec-t").addEventListener("click", (e) => {
+    const tr = e.target.closest("tr[data-sec]");
+    if (tr && !e.target.closest("a")) { ST.sec = tr.dataset.sec; ST.r = ""; location.hash = "#stocks"; }
+  });
+
+  // ------------------------------------------------------------------ TRACK RECORD
+  function renderRecord() {
+    const R = P.record, s = R.summary;
+    const lakh = (pctTotal) => fmt(1 + pctTotal / 100, 2);
+    const cols = { plan: css("--s1"), always: css("--s2"), nepse: css("--bench") };
+    const names = { plan: "The plan", always: "Same picks, always invested", nepse: "NEPSE index" };
+    $("rec-hero").innerHTML = `<div><h1>Rs 1 lakh on ${fdate(R.from)} → Rs ${lakh(s.plan.total)} lakh</h1>
+      <p class="big">following the plan's rules to ${fdate(R.to)}, against Rs ${lakh(s.nepse.total)} lakh in the NEPSE index. In shares ${R.exposure}% of the time.</p>
+      <p class="hint">Every decision uses only data available that day: the stock model for each year was trained on earlier years only. Costs 0.5% per buy or sell. Not counted: cash dividends (would add), interest on cash (would add), capital-gains tax (would subtract).</p></div>
+      <div class="cmp">${["plan", "always", "nepse"].map((k) => `<div class="tile"><small><i style="background:${cols[k]}"></i>${names[k]}</small><b>${fmt(s[k].cagr)}%</b><em>a year</em>
+        <div class="row2"><span>worst fall</span><b class="neg">${fmt(s[k].maxdd, 0)}%</b></div><div class="row2"><span>total</span><span>${sgn(s[k].total, 0)}</span></div></div>`).join("")}</div>`;
+
+    const c = R.curve, n = c.d.length;
+    const c1 = mkChart($("rec-c1"), { rightPriceScale: { mode: LC.PriceScaleMode.Logarithmic, borderColor: css("--border") } });
+    const ser = {};
+    for (const k of ["nepse", "always", "plan"]) {
+      ser[k] = c1.addLineSeries({ color: cols[k], lineWidth: k === "plan" ? 3 : 2, priceLineVisible: false });
+      ser[k].setData(line(c.d, c[k]));
+    }
+    const c2 = mkChart($("rec-c2"), pctScale());
+    const ex = c2.addAreaSeries({ lineColor: css("--s1"), topColor: hexA(css("--s1"), 0.35), bottomColor: hexA(css("--s1"), 0.05), lineWidth: 1, lineType: LC.LineType.WithSteps, priceLineVisible: false, priceFormat: pctFmt(), autoscaleInfoProvider: fixedRange(0, 100) });
+    ex.setData(line(c.d, c.expo.map((v) => (fin(v) ? v * 100 : null))));
+    const c3 = mkChart($("rec-c3"), { localization: { priceFormatter: pctFmt(1).formatter } });
+    const dd = c3.addAreaSeries({ lineColor: css("--down"), topColor: hexA(css("--down"), 0.05), bottomColor: hexA(css("--down"), 0.35), lineWidth: 1, priceLineVisible: false, priceFormat: pctFmt(1), invertFilledArea: true });
+    dd.setData(line(c.d, c.dd));
+    const idx = {};
+    c.d.forEach((t, i) => { idx[t] = i; });
+    const at = (arr) => (t) => (idx[t] == null ? null : arr[idx[t]]);
+    syncPanes([{ chart: c1, series: ser.plan, value: at(c.plan) }, { chart: c2, series: ex, value: at(c.expo.map((v) => v * 100)) }, { chart: c3, series: dd, value: at(c.dd) }]);
+    const lg = $("rec-lg");
+    const legend = (i) => {
+      if (i == null) i = n - 1;
+      lg.innerHTML = `<span><b>${fdate(c.d[i])}</b></span>` + ["plan", "always", "nepse"].map((k) => `<span><i style="background:${cols[k]}"></i>${names[k]} <b>${fmt(c[k][i], 0)}</b></span>`).join("") + `<span>in shares <b>${fmt(c.expo[i] * 100, 0)}%</b></span>`;
+    };
+    legend(null);
+    for (const ch of [c1, c2, c3]) ch.subscribeCrosshairMove((e) => legend(e && e.time ? idx[e.time] : null));
+    c1.timeScale().fitContent();
+
+    // years
+    $("rec-years").innerHTML = `<div class="card-h"><h2>Year by year</h2><span class="hint">calendar years, after costs</span></div><div class="tbl-wrap"><table class="tbl"><thead><tr><th>Year</th><th class="n">The plan</th><th class="n">Always invested</th><th class="n">NEPSE</th></tr></thead><tbody>` +
+      R.years.map((y) => `<tr><td>${y.y}${y.y === R.to.slice(0, 4) ? ' <span class="hint">so far</span>' : ""}</td><td class="n">${sgn(y.plan)}</td><td class="n">${sgn(y.always)}</td><td class="n">${sgn(y.nepse)}</td></tr>`).join("") +
+      `</tbody></table></div><p class="foot-note">${R.halves.map((h) => `${h.label}: plan ${fmt(h.plan)}%/yr, always invested ${fmt(h.always)}%/yr, NEPSE ${fmt(h.nepse)}%/yr`).join(" · ")}.</p>`;
+
+    // trades
+    const t = R.trades;
+    $("rec-trades").innerHTML = `<div class="card-h"><h2>Every trade</h2><span class="hint">${t.n} closed trades since ${fdate(R.from)}</span></div>
+      <div class="tiles"><div class="tile"><small>Made money</small><b>${t.win}%</b><em>of trades</em></div><div class="tile"><small>Average trade</small><b>${sgn(t.avg)}</b></div><div class="tile"><small>Typical hold</small><b>${t.median_days}</b><em>sessions</em></div>
+      <div class="tile"><small>Average win</small><b>${sgn(t.avg_win)}</b></div><div class="tile"><small>Average loss</small><b>${sgn(t.avg_loss)}</b></div><div class="tile"><small>Best / worst</small><b>${sgn(t.best, 0)}</b><em>${sgn(t.worst, 0)}</em></div></div>
+      <p class="foot-note">Why trades ended: ${Object.entries(t.why).map(([k, v]) => `${esc(WHY[k] || k)} ${v}`).join(" · ")}. Winners are larger than losers on average: the plan wins by letting good holdings run and cutting the rest, not by being right most of the time.</p>`;
+
+    // stance evidence
+    const se = R.stance;
+    $("rec-stance").innerHTML = `<div class="card-h"><h2>Does the stance work?</h2><span class="hint">NEPSE over the next 20 sessions, 2013 on</span></div><div class="tbl-wrap"><table class="tbl"><thead><tr><th>Stance</th><th class="n">Share of days</th><th class="n">NEPSE next month</th><th class="n">Up</th></tr></thead><tbody>` +
+      se.levels.map((l) => `<tr><td><i style="display:inline-block;width:10px;height:10px;border-radius:2px;background:${lvColor(l.level)};margin-right:6px"></i>${Math.round(l.level / 3 * 100)}% · ${esc(LEVEL[l.level].name)}</td><td class="n">${fmt(l.share * 100, 0)}%</td><td class="n">${sgn(l.avg, 2)}</td><td class="n">${l.up}%</td></tr>`).join("") +
+      `<tr><td class="hint">All days</td><td class="n">100%</td><td class="n">${sgn(se.all_avg, 2)}</td><td class="n">${se.all_up}%</td></tr></tbody></table></div>
+      <p class="verdict-line">When the stance said <b>cash</b>, NEPSE's next month averaged ${sgn(se.levels[0] ? se.levels[0].avg : null, 2)}; when it said <b>fully invested</b>, ${sgn(se.levels[se.levels.length - 1].avg, 2)}. It doesn't call tops and bottoms; it keeps you out of most of the long falls (2016–2020, 2021–2023) and in for most of the long rises.</p>`;
+
+    // score evidence
+    const sc = R.score;
+    const mx = Math.max(...sc.bands.map((b) => Math.abs(b.ex || 0)), 1);
+    $("rec-score").innerHTML = `<div class="card-h"><h2>Is the score accurate?</h2><span class="hint">next 60 sessions vs the average rated share, ${sc.from.slice(0, 4)}–${sc.to.slice(0, 4)}, out of sample</span></div>
+      <div class="bars">${sc.bands.slice().reverse().map((b) => {
+        const w = Math.abs(b.ex) / mx * 50;
+        const left = b.ex >= 0 ? 50 : 50 - w;
+        return `<div class="row" data-tip="Score ${b.band * 10}–${b.band * 10 + 9}: ${fmt(b.ex, 2)}% vs the average share over 60 sessions; beat it ${b.beat}% of the time (${b.n.toLocaleString("en-IN")} readings)."><span>${b.band * 10}–${b.band === 9 ? 100 : b.band * 10 + 9}</span><span class="track"><span class="zero"></span><b style="left:${left}%;width:${w}%;background:${b.ex >= 0 ? css("--s1") : css("--down")}"></b></span><span class="val">${sgn(b.ex, 2)}</span></div>`;
+      }).join("")}</div>
+      <p class="verdict-line">Shares rated <b>Buy</b> beat the average share ${sc.buy_beat}% of the time (by ${sgn(sc.buy_ex, 2)} on average over 60 sessions); shares rated <b>Sell</b> only ${sc.sell_beat}% (${sgn(sc.sell_ex, 2)}). Rank correlation with the next 60 sessions: ${fmt(sc.ic, 3)} on average (0 = no skill), by year ${Object.entries(sc.ic_years).map(([y, v]) => `${y.slice(2)}: ${fmt(v, 2)}`).join(", ")}.</p>`;
+
+    // live record
+    const L = P.live;
+    $("rec-live").innerHTML = `<div class="card-h"><h2>Live record</h2><span class="hint">what the plan said each day, saved as it happened (data/plan-log.csv) · hindsight can't touch it</span></div>` +
+      (L.rows && L.rows.length ? `<div class="tbl-wrap"><table class="tbl"><thead><tr><th>Date</th><th class="n">Invested</th><th class="n">NEPSE</th><th>Held</th><th>Sell</th><th>Buy</th></tr></thead><tbody>` +
+        L.rows.slice().reverse().slice(0, 30).map((r) => `<tr><td>${fdate(r.date)}</td><td class="n">${Math.round(r.invested * 100)}%</td><td class="n">${fmt(r.nepse, 2)}</td><td style="white-space:normal">${r.holdings.map(symLink).join(", ") || '<span class="hint">cash</span>'}</td><td>${r.sell.map((x) => symLink(x.split(":")[0])).join(", ")}</td><td>${r.buy.map(symLink).join(", ")}</td></tr>`).join("") +
+        `</tbody></table></div><p class="foot-note">Logged since ${fdate(L.first)} (${L.n} trading days). NEPSE since then: ${sgn(L.nepse_since)}.</p>` : '<p class="hint">The first day will be logged after the next trading day.</p>');
+
+    // recent trades
+    $("rec-recent").innerHTML = `<div class="card-h"><h2>Latest closed trades</h2></div><div class="tbl-wrap"><table class="tbl"><thead><tr><th>Share</th><th>Bought</th><th class="n">Price</th><th>Sold</th><th class="n">Price</th><th class="n">Return</th><th class="n">Held</th><th>Why sold</th></tr></thead><tbody>` +
+      R.recent.map((x) => `<tr><td class="sym">${symLink(x.sym)}<span class="sub">${esc(x.sector || "")}</span></td><td>${fdate(x.buy_date)}</td><td class="n">${fmt(x.buy, 2)}</td><td>${fdate(x.sell_date)}</td><td class="n">${fmt(x.sell, 2)}</td><td class="n">${sgn(x.ret)}</td><td class="n">${x.days} s</td><td>${esc(WHY[x.why] || x.why)}</td></tr>`).join("") + "</tbody></table></div>";
+  }
+
+  // ------------------------------------------------------------------ HOW IT WORKS
+  function renderHow() {
+    const r = P.rules, R = P.record, s = R.summary;
+    $("how").innerHTML = `
+      <h2>The plan in three rules</h2>
+      <ol>
+        <li><b>How much to invest: the market stance.</b> Every evening we measure <em>money flow</em>: of all the money traded on NEPSE over the last ${r.mf.join(", ")} sessions, how much went into shares that closed up rather than down. Each of the three readings turns <b>bullish above ${Math.round(r.on * 100)}%</b> and <b>bearish below ${Math.round(r.off * 100)}%</b>; in between it keeps its last state, so it doesn't flip-flop. Invest one third for each bullish reading: <b>0%, 33%, 67% or 100%</b>.</li>
+        <li><b>What to own: the score.</b> Every share with enough history and trading gets a score from 0 to 100 (its rank among about ${P.stocks.filter((x) => fin(x.score)).length} rated shares). Half of it is four plain readings: the 12-month trend, the sector's strength, buying pressure (turnover on up days vs down days) and size (smaller shares have done better here). The other half is a machine-learning model that ranks the next ${r.horizon} sessions from 27 readings and the market's state; it is retrained every quarter on outcomes it could have known then. The score averages the last 4 weekly readings (about a month), so ratings don't flip from week to week. <b>Buy ≥ ${r.buy_at}, Hold ${r.sell_below}–${r.buy_at - 1}, Sell &lt; ${r.sell_below}.</b></li>
+        <li><b>When to buy and sell.</b> Keep ${r.slots} slots of 10% each, at most ${r.sector_cap} shares per sector. Fill empty slots with the highest-scored Buy shares. Once a month (every ${r.review} sessions) sell holdings rated Sell. Sell any share whose close falls ${Math.round(r.trail * 100)}% under its highest close since you bought it. When the stance drops, sell your lowest-scored holdings first; when it rises, buy the top-rated.</li>
+      </ol>
+      <div class="box">Act at the next session's open after the signal. Expect about ${fmt(R.trades.n / ((new Date(R.to) - new Date(R.from)) / 3.156e10), 0)} trades a year, a typical hold of ${R.trades.median_days} sessions (≈${Math.round(R.trades.median_days / 20)} month${Math.round(R.trades.median_days / 20) === 1 ? "" : "s"}), and to be in shares about ${R.exposure}% of the time.</div>
+
+      <h2>How the rules were chosen</h2>
+      <p>We tested on every NEPSE share from 2013 to ${R.to.slice(0, 4)} (prices adjusted for bonus and rights shares, decisions at the close, trades at the next open, 0.5% cost per trade). What held up:</p>
+      <ul>
+        <li><b>Timing the market by money flow was the most reliable gain.</b> For every way of picking shares we tried, holding cash while money flow was weak raised the return and roughly halved the worst fall (from about −55% to about −25%). Nearby settings (10 to 20 sessions, a 3 to 8 point dead band) all gave similar results, so the rule isn't a lucky fit.</li>
+        <li><b>On NEPSE, no single reading picks winners reliably</b>: textbook momentum worked in 2013–2016 and stopped after 2018; low volatility helps in falling markets and hurts in rallies. Blending a few plain readings with a model that knows the market's state was steadier than any one of them.</li>
+        <li><b>Rules we dropped:</b> Elliott waves, crossovers and most chart patterns didn't beat the average share in out-of-sample tests; very short holds (under a month) lost their edge to trading costs.</li>
+        <li><b>Spreading the money costs some return.</b> In the Dec 2026 study, 5 bigger slots or no sector limit made more (about 26–28% a year, in both halves of the period) with a similar worst fall. The plan keeps ${r.slots} slots and at most ${r.sector_cap} per sector on purpose: a concentrated portfolio's result rests on a few shares or one sector. <code>scripts/plan_study.py</code> in the repository re-runs every comparison.</li>
+      </ul>
+      <p>Since ${fdate(R.from)} the rules made <b>${fmt(s.plan.cagr)}% a year</b> with a worst fall of <b>${fmt(s.plan.maxdd, 0)}%</b>. The same share picks, always fully invested, made ${fmt(s.always.cagr)}% (worst fall ${fmt(s.always.maxdd, 0)}%), and the NEPSE index ${fmt(s.nepse.cagr)}% (worst fall ${fmt(s.nepse.maxdd, 0)}%). See the <a href="#record">track record</a> for every year and every trade.</p>
+
+      <h2>What to keep in mind</h2>
+      <ul>
+        <li><b>It will be wrong often.</b> About ${100 - R.trades.win}% of trades lose money; the plan wins because the winners are bigger. Some years it trails the index (look at the year table), usually when the market rises fast from a low before money flow confirms.</li>
+        <li><b>Results vary a lot by period.</b> ${R.halves.map((h) => `${esc(h.label)}: ${fmt(h.plan)}% a year (NEPSE ${fmt(h.nepse)}%)`).join("; ")}. Recent years: ${R.years.slice(-2).map((y) => `${y.y} ${sgn(y.plan)}`).join(", ")}.</li>
+        <li><b>It sees only prices and turnover.</b> No earnings, dividends, NRB policy, interest rates or news. Check a share's fundamentals and news before you buy; the plan is a filter and a discipline, not a guarantee.</li>
+        <li><b>Smaller shares move more.</b> The score leans towards less-traded shares. Every rated share trades at least Rs ${r.liq_min_lakh} lakh a day, but buy with limit orders and don't put more than a slot (10%) in any one share.</li>
+        <li><b>Taxes and dividends</b> aren't in the numbers: capital-gains tax (7.5% for holdings under a year for individuals) lowers the result; cash dividends and interest on idle cash raise it.</li>
+        <li><b>The past is not the future.</b> The live record on the Track record page is the honest test: it is saved every day and never rewritten.</li>
+      </ul>
+
+      <h2>Every day, in two minutes</h2>
+      <ol>
+        <li>Open <a href="#today">Today</a>: read the stance and the "Do this" box.</li>
+        <li>Keep <a href="#portfolio">My portfolio</a> up to date (it stays in your browser). It tells you what to sell, how much to invest and which shares fill empty slots.</li>
+        <li>Once a month, sell holdings rated Sell and fill empty slots. In between, act only on stops and stance changes.</li>
+      </ol>`;
+  }
+
+  // ------------------------------------------------------------------ boot
+  async function boot() {
+    try {
+      P = await getJSON("data/plan.json");
+    } catch (e) {
+      $("boot").textContent = "Could not load today's plan (" + e.message + "). Try again in a minute.";
+      return;
+    }
+    BY = {};
+    for (const r of P.stocks) BY[r.s] = r;
+    $("find-list").innerHTML = P.stocks.map((r) => `<option value="${esc(r.s)}">${esc(r.sec)}</option>`).join("");
+    const age = Math.round((Date.now() - new Date(P.as_of + "T15:00:00+05:45")) / 864e5);
+    $("asof").textContent = `Prices to ${fdate(P.as_of)}`;
+    if (age > 4) {
+      $("asof").classList.add("old");
+      $("stale").hidden = false;
+      $("stale").innerHTML = `⚠ The newest prices are from <b>${fdate(P.as_of)}</b>, ${age} days ago. If NEPSE has traded since, the daily update may have failed; treat today's actions with care.`;
+    }
+    $("boot").hidden = true;
+    route();
+  }
+  boot();
 })();

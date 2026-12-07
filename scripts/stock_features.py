@@ -1,4 +1,6 @@
-"""Per-stock technical indicators, setups and events for the stock screener.
+"""Per-stock bonus/rights back-adjustment (adjusted_ohlcv, used by invest.py) and a
+library of technical indicators, setups and events (from the earlier screener;
+kept for research, not used by the site).
 
 Everything here works on ONE security's rows (sorted by date) and on its own
 trading days, so a share that skipped a day doesn't get a fake zero move.

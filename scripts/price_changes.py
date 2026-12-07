@@ -1,5 +1,5 @@
 """One definition of "how much did this security move today", used everywhere
-breadth is counted (build_breadth.py, build_site.py, signal_study.py).
+breadth is counted (build_breadth.py, invest.py via stock_features.py).
 
 Why not just use the CSV's per_change column?
   * Up to 2018-02-18 it is unreliable: many rows hold a placeholder 0 although
